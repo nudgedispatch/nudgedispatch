@@ -14,15 +14,15 @@ export const LOOKUP = {
   fleet: { base: "nudge_fleet_base_monthly", extra: "nudge_fleet_extra_driver_monthly", setup: "nudge_setup_fleet" },
   sms: { monthly: "nudge_sms_monthly", overage: "nudge_sms_overage_metered", setup: "nudge_sms_setup" }
 };
-export const BETA_PROMO_CODE = "BETA50";
+export const FOUNDER_PROMO_CODE = "FOUNDER50";
 export const FREE_SETUP_PROMO_CODE = "FREESETUP";
 
 // Setup-fee choice per company (Jesse, Nov 16, 2026): only clients flagged as paying are charged setup.
-// free = FREESETUP (100% off setup, default), charge = full setup fee, beta = BETA50 (50% off setup).
-// Applies to the plan setup fee and, later, the texting setup fee. Monthly prices are never discounted.
+// free = FREESETUP (100% off setup, default), charge = full setup fee, beta = FOUNDER50 (50% off setup).
+// The stored choice key remains "beta". Applies to the plan setup fee and, later, the texting setup fee. Monthly prices are never discounted.
 export const SETUP_FEE_CHOICES = ["free", "charge", "beta"];
-export const SETUP_FEE_LABELS = { free: "Free setup (FREESETUP)", charge: "Charge setup fee", beta: "Beta tester, 50% off setup (BETA50)" };
-export const SETUP_FEE_PROMO = { free: FREE_SETUP_PROMO_CODE, charge: "", beta: BETA_PROMO_CODE };
+export const SETUP_FEE_LABELS = { free: "Free setup (FREESETUP)", charge: "Charge setup fee", beta: "Founding offer, 50% off setup (FOUNDER50)" };
+export const SETUP_FEE_PROMO = { free: FREE_SETUP_PROMO_CODE, charge: "", beta: FOUNDER_PROMO_CODE };
 
 // "" when the value is not a valid choice. Legacy start-subscription bodies sent beta: true.
 export function normSetupFee(value) {

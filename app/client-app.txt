@@ -2244,7 +2244,7 @@ ${t.timeLimited ? `        <label>Add days<input name="addDays" inputmode="numer
     </div>`;
 }
 
-const SETUP_FEE_OPTIONS = [["free", "Free setup (FREESETUP, 100% off)"], ["charge", "Charge setup fee (paying client)"], ["beta", "Beta tester (BETA50, 50% off)"]];
+const SETUP_FEE_OPTIONS = [["free", "Free setup (FREESETUP, 100% off)"], ["charge", "Charge setup fee (paying client)"], ["beta", "Founding offer (FOUNDER50, 50% off)"]];
 const BILLING_STATUS_LABEL = { active: "paying (active)", past_due: "payment failed (past due)", canceled: "subscription canceled", incomplete: "first invoice not paid yet" };
 function etDay(ms) { return new Date(ms).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" }); }
 function accessLine(a) {

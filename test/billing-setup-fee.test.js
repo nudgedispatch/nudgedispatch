@@ -40,7 +40,7 @@ test("setup fee choices: free is the default, legacy beta still works", () => {
   assert.equal(setupFeeFromBody({ setupFee: "charge", beta: true }, null), "charge");
   assert.equal(setupFeeFromBody({ setupFee: "nope" }, null), "");
   assert.equal(setupPromoCode("free"), "FREESETUP");
-  assert.equal(setupPromoCode("beta"), "BETA50");
+  assert.equal(setupPromoCode("beta"), "FOUNDER50");
   assert.equal(setupPromoCode("charge"), "");
   // Texting setup: only free is discounted; beta pays the full texting setup fee (Jesse, Nov 16).
   assert.equal(smsSetupPromoCode("free"), "FREESETUP");
