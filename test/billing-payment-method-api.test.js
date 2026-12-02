@@ -85,11 +85,11 @@ function startStripeMock() {
       if (p === "/v1/promotion_codes") {
         const code = url.searchParams.get("code");
         if (code === "FREESETUP") return send({ object: "list", data: [{ id: "promo_free", object: "promotion_code", livemode: false, code, promotion: { type: "coupon", coupon: "cpn_free" } }] });
-        if (code === "BETA50") return send({ object: "list", data: [{ id: "promo_beta", object: "promotion_code", livemode: false, code, promotion: { type: "coupon", coupon: "cpn_beta" } }] });
+        if (code === "FOUNDER50") return send({ object: "list", data: [{ id: "promo_founder", object: "promotion_code", livemode: false, code, promotion: { type: "coupon", coupon: "cpn_founder" } }] });
         return send({ object: "list", data: [] });
       }
       if (p === "/v1/coupons/cpn_free") return send({ id: "cpn_free", object: "coupon", livemode: false, percent_off: 100, applies_to: { products: ["prod_setup_small", "prod_sms_setup"] } });
-      if (p === "/v1/coupons/cpn_beta") return send({ id: "cpn_beta", object: "coupon", livemode: false, percent_off: 50, applies_to: { products: ["prod_setup_small", ...(st.betaCoversSms ? ["prod_sms_setup"] : [])] } });
+      if (p === "/v1/coupons/cpn_founder") return send({ id: "cpn_founder", object: "coupon", livemode: false, percent_off: 50, applies_to: { products: ["prod_setup_small", ...(st.betaCoversSms ? ["prod_sms_setup"] : [])] } });
       if (p === "/v1/customers" && req.method === "POST") return send({ id: "cus_pm", object: "customer", livemode: false });
       if (p === "/v1/subscriptions" && req.method === "POST") return send({ id: "sub_pm", object: "subscription", livemode: false, status: "incomplete", customer: "cus_pm", latest_invoice: st.invoice });
       if (p === "/v1/subscriptions/sub_pm" && req.method === "GET") {
@@ -285,7 +285,7 @@ test("charge setup and legacy beta on start subscription", { timeout: 240000 }, 
     assert.equal(legacy.status, 201, JSON.stringify(legacy.data));
     assert.equal(legacy.data.setupFee, "beta");
     sub = mock.hits.filter((h) => h.path === "/v1/subscriptions" && h.method === "POST").pop();
-    assert.match(sub.body, /add_invoice_items\[0\]\[discounts\]\[0\]\[promotion_code\]=promo_beta/);
+    assert.match(sub.body, /add_invoice_items\[0\]\[discounts\]\[0\]\[promotion_code\]=promo_founder/);
     const rows = Object.fromEntries((await sql(persistTo, "SELECT name, setup_fee FROM companies", true)).map((r) => [r.name, r.setup_fee]));
     assert.equal(rows["Paying Client"], "charge");
     assert.equal(rows["Beta Client"], "beta");

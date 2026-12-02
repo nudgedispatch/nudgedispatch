@@ -86,7 +86,7 @@ Set these on the Worker host. Do not commit values.
 
 Production host: `https://app.nudgedispatch.com` (Worker `nudge-app`). The mode follows `STRIPE_SECRET_KEY`. Test keys behave as they do today while `STRIPE_MODE` is unset. A live key does nothing until `STRIPE_MODE` is `live`, so replacing the secret by itself cannot start live charges. Do not change `SMS_MODE` or the Bland settings as part of this.
 
-Lookup keys stay the same in live mode (`nudge_solo_monthly`, `nudge_setup_solo`, `nudge_small_base_monthly`, `nudge_small_extra_driver_monthly`, `nudge_setup_small`, `nudge_fleet_base_monthly`, `nudge_fleet_extra_driver_monthly`, `nudge_setup_fleet`, `nudge_sms_monthly`, `nudge_sms_overage_metered`, `nudge_sms_setup`). The meter event stays `nudge_sms_text` with payload keys `stripe_customer_id` and `value`. Price IDs differ per mode; the app looks them up by those keys. `BETA50` is looked up in whichever mode the key is in, so a live beta signup needs that promotion code on the live account.
+Lookup keys stay the same in live mode (`nudge_solo_monthly`, `nudge_setup_solo`, `nudge_small_base_monthly`, `nudge_small_extra_driver_monthly`, `nudge_setup_small`, `nudge_fleet_base_monthly`, `nudge_fleet_extra_driver_monthly`, `nudge_setup_fleet`, `nudge_sms_monthly`, `nudge_sms_overage_metered`, `nudge_sms_setup`). The meter event stays `nudge_sms_text` with payload keys `stripe_customer_id` and `value`. Price IDs differ per mode; the app looks them up by those keys. `FOUNDER50` is looked up in whichever mode the key is in, so a live founding-offer signup needs that promotion code on the live account.
 
 Checklist, in order:
 
