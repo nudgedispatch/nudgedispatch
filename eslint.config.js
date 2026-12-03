@@ -9,6 +9,7 @@ export default [
       "app/access.js",
       "app/sms.js",
       "app/billing.js",
+      "app/assisted-booking.js",
       "app/stripe_webhook.js",
       "app/platform-admin.js",
       "app/drivers.js",

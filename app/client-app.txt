@@ -1659,6 +1659,49 @@ async function loadPayPalCard(gen, note, ok) {
   };
 }
 
+function assistedCardHtml(a) {
+  const c = a.config || {};
+  const through = a.paidThrough ? new Date(a.paidThrough).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+  const status = a.enabled ? "On" : a.pending ? "Waiting for payment" : "Off";
+  const paidLine = a.paid ? (a.grant === "comped" ? "Included for your company." : through ? (a.renews ? "Paid through " + through + ", renews monthly." : "Paid through " + through + ". It will not renew.") : "Paid.") : "";
+  return `<h2>Assisted booking</h2>
+    <p class="sub">Riders can type their trip on your booking page and the assistant fills in the form. They always review and send the request themselves. It never quotes a price. ${esc(a.priceText)}.</p>
+    <p class="sub"><strong id="ab-status">${status}</strong>${paidLine ? " &middot; " + esc(paidLine) : ""}</p>
+    ${a.note ? `<p class="sub" id="ab-note">${esc(a.note)}</p>` : ""}
+    <label class="check"><input type="checkbox" id="ab-toggle"${a.enabled || a.pending ? " checked" : ""}${a.canEnable || a.enabled || a.pending ? "" : " disabled"}> Turn on assisted booking</label>
+    ${a.enabled || a.pending || !a.canEnable ? "" : `<p class="fine">Turning this on adds ${esc(a.priceText)} to your Nudge Dispatch subscription. Turn it off any time to stop it.</p>`}
+    <form id="ab-form" class="grid">
+      <label>Where you pick up and drop off<input id="ab-area" maxlength="200" value="${esc(c.serviceArea || "")}" placeholder="Example: Atlanta metro and the airport"></label>
+      <label>What riders hear about the fare<input id="ab-fare" maxlength="200" value="${esc(c.fareNote || "")}" placeholder="Example: We confirm your fare after you send the request"></label>
+      <button class="btn full" type="submit">Save assistant wording</button>
+    </form>
+    <p class="err full" id="ab-msg"></p>`;
+}
+async function loadAssistedCard(gen, note, ok) {
+  const card = document.querySelector("#assisted-card");
+  if (!card) return;
+  const r = await api("/api/assisted-booking");
+  if (gen !== undefined && gen !== renderGen) return;
+  if (!r.data.ok || !r.data.assisted || !r.data.assisted.available) { card.hidden = true; return; }
+  card.innerHTML = assistedCardHtml(r.data.assisted);
+  card.hidden = false;
+  const msg = card.querySelector("#ab-msg");
+  if (note) setMsg(msg, note, ok);
+  const toggle = card.querySelector("#ab-toggle");
+  toggle.onchange = async () => {
+    toggle.disabled = true;
+    const d = await api("/api/assisted-booking", { method: "PUT", body: { enabled: toggle.checked } });
+    if (!d.data.ok) { toggle.checked = !toggle.checked; toggle.disabled = false; return setMsg(msg, d.data.error || "Could not change this.", false); }
+    loadAssistedCard(gen, d.data.note || (toggle.checked ? "Assisted booking is on." : "Assisted booking is off."), true);
+  };
+  card.querySelector("#ab-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const d = await api("/api/assisted-booking", { method: "PUT", body: { config: { serviceArea: card.querySelector("#ab-area").value, fareNote: card.querySelector("#ab-fare").value } } });
+    if (!d.data.ok) return setMsg(msg, d.data.error || "Could not save.", false);
+    loadAssistedCard(gen, "Saved.", true);
+  };
+}
+
 const LOGO_MAX_EDGE = 384;
 const LOGO_MAX_DATA_URL = 180000;
 function imageFromUrl(url) {
@@ -2112,11 +2155,13 @@ async function renderSettings(gen) {
       <button class="btn full" type="submit">Save business details</button>
     </form>
     ${state.me.role === "owner" ? `<section class="card" id="paypal-card" hidden></section>` : ""}
+    ${state.me.role === "owner" ? `<section class="card" id="assisted-card" hidden></section>` : ""}
     <p class="note">Invoices are never sent by the app. Email and Text on an invoice open your own mail or messages app so you send it yourself.</p>
     <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     <button class="btn ghost full" id="out" type="button">Sign out</button>`;
   if (state.me.role === "owner") loadPaymentCard(gen);
   if (state.me.role === "owner") loadPayPalCard(gen);
+  if (state.me.role === "owner") loadAssistedCard(gen);
   const presets = document.querySelector("#theme-presets");
   const themeInput = document.querySelector("#themeColor");
   const paintSettingsTheme = () => {
