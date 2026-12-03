@@ -736,6 +736,22 @@
     scheduleQuote(0);
     document.body.dataset.ready = "1";
     setupInstallPrompt();
+    if (result.data.assistedBooking && result.data.assistedBooking.enabled === true) loadAssisted(result.data.assistedBooking);
+  }
+
+  // Assisted booking: only when this company has the add-on paid and on (the server decides and sends the flag).
+  // The panel script and its stylesheet are served from this origin; the page CSP only lets it call the chat Worker
+  // when the add-on is on.
+  function loadAssisted(info) {
+    if (window.NudgeAssisted || typeof info.chatUrl !== "string") return;
+    window.NudgeAssisted = { chatUrl: info.chatUrl, slug: slug, config: info.config || {} };
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/assisted-book.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src = "/assisted-book.js";
+    document.body.appendChild(js);
   }
 
   async function refreshAirports() {

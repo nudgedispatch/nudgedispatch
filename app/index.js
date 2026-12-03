@@ -6432,6 +6432,8 @@ import receiptHtml from "./receipt.html";
 import receiptJs from "./client-receipt.txt";
 import bookJs from "./client-book.txt";
 import bookSwJs from "./client-book-sw.txt";
+import assistedBookJs from "./client-assisted.txt";
+import assistedBookCss from "./assisted-book.css";
 import { composeLogoIcon } from "./icon-compose.js";
 import bookQrJs from "./client-book-qr.txt";
 import bookQrSwJs from "./client-book-qr-sw.txt";
@@ -6485,6 +6487,8 @@ var FILES = {
   "/icons/icon-192-maskable.png": { body: icon192Maskable, type: "image/png", cache: "public, max-age=300" },
   "/icons/icon-512-maskable.png": { body: icon512Maskable, type: "image/png", cache: "public, max-age=300" },
   "/book.js": { body: bookJs, type: "text/javascript; charset=utf-8", cache: "no-store" },
+  "/assisted-book.js": { body: assistedBookJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/assisted-book.css": { body: assistedBookCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/book-qr.js": { body: bookQrJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/book-qr.css": { body: bookQrCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/receipt.js": { body: receiptJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
@@ -6498,8 +6502,10 @@ function assetTag(s) {
 }
 __name(assetTag, "assetTag");
 var BOOK_JS_SRC = "/book.js?v=" + assetTag(bookJs);
-function bookPageHtml(companyName, themeColor) {
-  return applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor });
+function bookPageHtml(companyName, themeColor, chatOrigin) {
+  const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor });
+  // Only a page whose company has assisted booking on (and paid) may talk to the chat Worker, and only to that one origin.
+  return chatOrigin ? html.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : html;
 }
 __name(bookPageHtml, "bookPageHtml");
 function bookServiceWorker() {
@@ -6605,7 +6611,8 @@ async function serveBookingAsset(request, env, slug, rest, url) {
     const company = await publicBookingCompany(env, slug);
     const companyName = company ? publicCompanyName(company) : "";
     const brand = await renderedBrand(env, company);
-    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store") });
+    const chatOrigin = company && assistedActive(company) ? assistedChatOrigin(env) : "";
+    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
   }
   if (rest === "/theme.css") {
     const company = await publicBookingCompany(env, slug);
