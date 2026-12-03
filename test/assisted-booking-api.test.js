@@ -136,35 +136,37 @@ test("assisted booking: off by default, server-enforced paid gate, grants, lapse
     assert.equal(ownerGrant.status, 404);
     assert.equal((await flags()).g, "none");
 
-    // Paying Nudge customer, but the add-on itself is not paid: still refused.
+    // Paying Nudge customer: enabling is the moment they are charged. The item is added (always_invoice, the configured
+    // price) and the add-on stays pending until that invoice is paid. Nothing was added before this.
     await sql(persistTo, `UPDATE companies SET stripe_customer_id = 'cus_ab', stripe_subscription_id = 'sub_ab', billing_status = 'active' WHERE id = '${id}'`);
+    assert.equal(mock.hits.filter((h) => h.path === "/v1/subscription_items").length, 0);
     tryOn = await call(worker, "/api/assisted-booking", { method: "PUT", session: owner, body: { enabled: true } });
-    assert.equal(tryOn.status, 403, "paying the base plan is not enough");
-
-    // Platform adds the $10 item: always_invoice, the configured price, and nothing else.
-    const added = await call(worker, `/api/platform/companies/${id}/assisted-booking`, { method: "POST", session: platform, body: { stripeItem: "add" } });
-    assert.equal(added.status, 200, JSON.stringify(added.data));
+    assert.equal(tryOn.status, 200, JSON.stringify(tryOn.data));
+    assert.equal(tryOn.data.assisted.pending, true);
+    assert.equal(tryOn.data.assisted.enabled, false, "not on until paid");
     const post = mock.hits.find((h) => h.method === "POST" && h.path === "/v1/subscription_items");
     assert.match(post.body, new RegExp(`(^|&)price=${PRICE}(&|$)`));
     assert.match(post.body, /proration_behavior=always_invoice/);
     assert.match(post.body, /subscription=sub_ab/);
     assert.equal((await flags()).i, "si_ab");
-    assert.equal((await call(worker, "/api/assisted-booking", { method: "PUT", session: owner, body: { enabled: true } })).status, 403, "item added but invoice not paid yet");
+    assert.equal((await book()).data.assistedBooking, undefined, "pending is not live");
+    const again = await call(worker, "/api/assisted-booking", { method: "PUT", session: owner, body: { enabled: true } });
+    assert.equal(again.status, 200);
+    assert.equal(mock.hits.filter((h) => h.method === "POST" && h.path === "/v1/subscription_items").length, 1, "no second charge");
 
     // An invoice that does not carry the add-on price does not unlock it.
     let hook = await postWebhook(worker, "evt_base", [{ price: { id: "price_base_plan" }, period: { end: days(30) } }]);
     assert.equal(hook.status, 200, JSON.stringify(hook.data));
     assert.equal((await flags()).t, null);
-    assert.equal((await call(worker, "/api/assisted-booking", { method: "PUT", session: owner, body: { enabled: true } })).status, 403);
+    assert.equal((await book()).data.assistedBooking, undefined);
 
     // The add-on invoice is paid: now the owner can switch it on, and only then does the public page get it.
     hook = await postWebhook(worker, "evt_addon", [{ price: { id: PRICE }, period: { end: days(30) } }]);
     assert.equal(hook.status, 200, JSON.stringify(hook.data));
     assert.ok((await flags()).t > Date.now());
     view = await call(worker, "/api/assisted-booking", { session: owner });
-    assert.equal(view.data.assisted.canEnable, true);
-    assert.equal(view.data.assisted.enabled, false, "paid does not switch it on by itself");
-    assert.equal((await book()).data.assistedBooking, undefined);
+    assert.equal(view.data.assisted.enabled, true, "the owner asked for it, so it goes live when paid");
+    assert.equal(view.data.assisted.pending, false);
     const on = await call(worker, "/api/assisted-booking", { method: "PUT", session: owner, body: { enabled: true } });
     assert.equal(on.status, 200, JSON.stringify(on.data));
     assert.equal(on.data.assisted.enabled, true);

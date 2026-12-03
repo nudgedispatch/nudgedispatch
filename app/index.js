@@ -2426,6 +2426,25 @@ async function endAssistedItem(env, row) {
   return "Assisted booking is off and will not renew. The month you already paid for is not refunded.";
 }
 __name(endAssistedItem, "endAssistedItem");
+// Add the $10/month add-on item to the company's live Stripe subscription (or reuse it). Returns { itemId, note } or a Response.
+async function ensureAssistedItem(env, row, now) {
+  const priceId = assistedPriceId(env);
+  if (!priceId) return fail(409, "The Stripe price for assisted booking is not set up yet (ASSISTED_BOOKING_PRICE_ID). Nothing was added.");
+  if (!row.stripe_subscription_id || !payingNow(row, now)) return fail(409, "The company has to be a paying Stripe customer before this can be added.");
+  try {
+    const sub = await liveSubscription(env, row.stripe_subscription_id);
+    if (!sub) return fail(409, "The Stripe " + stripeModeWord(env) + " subscription is canceled.");
+    if (sub.status === "incomplete") return fail(409, "The first invoice on this Stripe " + stripeModeWord(env) + " subscription is not paid yet.");
+    const have = ((sub.items && sub.items.data) || []).find((it) => it.price && it.price.id === priceId);
+    if (have) return { itemId: have.id, note: "The add-on is already on the subscription." };
+    // always_invoice: Stripe bills the prorated first period now; its paid invoice sets paid-through (webhook).
+    const item = await stripe(env, "POST", "/v1/subscription_items", { subscription: sub.id, price: priceId, quantity: 1, proration_behavior: "always_invoice", metadata: { app: "nudge-dispatch", company_id: row.id, addon: "assisted-booking" } }, `assisted-item-${row.id}-${now}`);
+    return { itemId: item.id, note: "Added to the Stripe " + stripeModeWord(env) + " subscription. It turns on once that invoice is paid." };
+  } catch (error) {
+    return stripeFail(env, error);
+  }
+}
+__name(ensureAssistedItem, "ensureAssistedItem");
 async function getAssistedBooking(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -2455,12 +2474,22 @@ async function putAssistedBooking(request, env) {
   if (!row) return fail(404, "Company not found.");
   const now = Date.now();
   // The gate: the server decides, whatever the browser says.
+  let pendingNote = "";
   if (body.enabled === true) {
     if (!assistedChatOrigin(env)) return fail(409, ASSISTED_UNAVAILABLE_NOTE);
     const problem = assistedEnableProblem(row, now);
-    if (problem) return fail(403, problem);
+    if (problem) {
+      // Not paid yet. A paying Stripe customer on the normal billing path is charged $10/month only now, because they asked
+      // for it: the item is added, and the add-on turns on when that invoice is paid (webhook). Anyone else is refused.
+      if (grantOf(row) !== "none" || !row.stripe_subscription_id || !payingNow(row, now) || !assistedPriceId(env)) return fail(403, problem);
+      const added = await ensureAssistedItem(env, row, now);
+      if (added instanceof Response) return added;
+      await env.DB.prepare("UPDATE companies SET assisted_booking_item_id = ? WHERE id = ?").bind(added.itemId, row.id).run();
+      row.assisted_booking_item_id = added.itemId;
+      pendingNote = added.note;
+    }
   }
-  let note = "";
+  let note = pendingNote;
   if (config) {
     const current = await loadBookingSettings(env, user.companyId);
     await env.DB.prepare(
@@ -2515,26 +2544,10 @@ async function platformAssistedChange(request, env, id) {
   let stripeNote = "";
   if (body.stripeItem === "add") {
     if (grant !== "none") return fail(409, "Grants are billed outside Stripe. Set grant to none to add the Stripe item.");
-    const priceId = assistedPriceId(env);
-    if (!priceId) return fail(409, "The Stripe price for assisted booking is not set up yet (ASSISTED_BOOKING_PRICE_ID). Nothing was added.");
-    if (!row.stripe_subscription_id || !payingNow(row, now)) return fail(409, "The company has to be a paying Stripe customer before this can be added.");
-    try {
-      const sub = await liveSubscription(env, row.stripe_subscription_id);
-      if (!sub) return fail(409, "The Stripe " + stripeModeWord(env) + " subscription is canceled.");
-      if (sub.status === "incomplete") return fail(409, "The first invoice on this Stripe " + stripeModeWord(env) + " subscription is not paid yet.");
-      const have = ((sub.items && sub.items.data) || []).find((it) => it.price && it.price.id === priceId);
-      if (have) {
-        itemId = have.id;
-        stripeNote = "The add-on is already on the subscription.";
-      } else {
-        // always_invoice: Stripe bills the prorated first period now; its paid invoice sets paid-through (webhook).
-        const item = await stripe(env, "POST", "/v1/subscription_items", { subscription: sub.id, price: priceId, quantity: 1, proration_behavior: "always_invoice", metadata: { app: "nudge-dispatch", company_id: row.id, addon: "assisted-booking" } }, `assisted-item-${row.id}-${now}`);
-        itemId = item.id;
-        stripeNote = "Added to the Stripe " + stripeModeWord(env) + " subscription. It can be turned on once that invoice is paid.";
-      }
-    } catch (error) {
-      return stripeFail(env, error);
-    }
+    const added = await ensureAssistedItem(env, row, now);
+    if (added instanceof Response) return added;
+    itemId = added.itemId;
+    stripeNote = added.note;
   } else if (body.stripeItem === "remove") {
     if (row.assisted_booking_item_id) stripeNote = (await endAssistedItem(env, row)) || "";
     itemId = null;

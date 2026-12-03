@@ -1662,13 +1662,14 @@ async function loadPayPalCard(gen, note, ok) {
 function assistedCardHtml(a) {
   const c = a.config || {};
   const through = a.paidThrough ? new Date(a.paidThrough).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
-  const status = a.enabled ? "On" : "Off";
+  const status = a.enabled ? "On" : a.pending ? "Waiting for payment" : "Off";
   const paidLine = a.paid ? (a.grant === "comped" ? "Included for your company." : through ? (a.renews ? "Paid through " + through + ", renews monthly." : "Paid through " + through + ". It will not renew.") : "Paid.") : "";
   return `<h2>Assisted booking</h2>
     <p class="sub">Riders can type their trip on your booking page and the assistant fills in the form. They always review and send the request themselves. It never quotes a price. ${esc(a.priceText)}.</p>
     <p class="sub"><strong id="ab-status">${status}</strong>${paidLine ? " &middot; " + esc(paidLine) : ""}</p>
     ${a.note ? `<p class="sub" id="ab-note">${esc(a.note)}</p>` : ""}
-    <label class="check"><input type="checkbox" id="ab-toggle"${a.enabled ? " checked" : ""}${a.canEnable || a.enabled ? "" : " disabled"}> Turn on assisted booking</label>
+    <label class="check"><input type="checkbox" id="ab-toggle"${a.enabled || a.pending ? " checked" : ""}${a.canEnable || a.enabled || a.pending ? "" : " disabled"}> Turn on assisted booking</label>
+    ${a.enabled || a.pending || !a.canEnable ? "" : `<p class="fine">Turning this on adds ${esc(a.priceText)} to your Nudge Dispatch subscription. Turn it off any time to stop it.</p>`}
     <form id="ab-form" class="grid">
       <label>Where you pick up and drop off<input id="ab-area" maxlength="200" value="${esc(c.serviceArea || "")}" placeholder="Example: Atlanta metro and the airport"></label>
       <label>What riders hear about the fare<input id="ab-fare" maxlength="200" value="${esc(c.fareNote || "")}" placeholder="Example: We confirm your fare after you send the request"></label>

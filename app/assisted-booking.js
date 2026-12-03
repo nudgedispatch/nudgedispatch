@@ -101,9 +101,11 @@ export function assistedJson(company, config, env, now = Date.now()) {
   const available = !!assistedChatOrigin(env);
   const enabled = Number(company && company.assisted_booking_enabled) === 1;
   const note = !available ? ASSISTED_UNAVAILABLE_NOTE : p.paid ? "" : ASSISTED_NOT_PAID_NOTE;
+  const hasItem = grantOf(company) === "none" && !!(company && company.assisted_booking_item_id);
   return {
+    pending: enabled && !p.paid && hasItem && available,
     enabled: enabled && p.paid && available,
-    canEnable: available && p.paid,
+    canEnable: available && (p.paid || (grantOf(company) === "none" && !!(company && company.stripe_subscription_id) && payingNow(company, now) && !!assistedPriceId(env))),
     paid: p.paid,
     paidThrough: p.through,
     grant: grantOf(company),
