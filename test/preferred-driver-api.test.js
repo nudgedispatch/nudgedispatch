@@ -272,3 +272,90 @@ test("auto-assign: approval uses the preferred driver, warns instead of falling 
     await rm(persistTo, { recursive: true, force: true });
   }
 });
+
+test("receipt link: owner gets a token link, riders see first names only and can set or clear their driver", { timeout: 240000 }, async () => {
+  const persistTo = await mkdtemp(join(tmpdir(), "nudge-pref-receipt-"));
+  let worker;
+  try {
+    await applyMigrations(persistTo);
+    worker = await boot(persistTo);
+    const A = await openOwner(worker, "owner-a@example.test", "Fleet A");
+    const B = await openOwner(worker, "owner-b@example.test", "Fleet B");
+    const solo = await openOwner(worker, "solo@example.test", "Solo Co", "individual");
+    const sam = await call(worker, "/api/drivers", { method: "POST", session: A.session, body: { name: "Sam Lee", vehicle: "Black Escalade", plate: "ZZZ9999" } });
+    const samId = sam.data.driver.id;
+    await addDriver(worker, A.session, "Ana Cruz");
+    await addDriver(worker, B.session, "Bea Other");
+    for (const [owner, name] of [[A, "Fleet A Cars"], [B, "Fleet B Cars"], [solo, "Solo Cars"]]) {
+      assert.equal((await call(worker, "/api/settings", { method: "PUT", session: owner.session, body: { businessName: name, prefix: "T-" } })).status, 200);
+    }
+    const invoiceFor = async (owner, name, phone) => {
+      const client = await newClient(worker, owner.session, name, phone);
+      const ride = await call(worker, "/api/rides", { method: "POST", session: owner.session, body: { clientId: client.id, date: etDay(-1), time: "09:00", pickup: "Hotel", dropoff: "Airport", passengers: 1, fare: "75" } });
+      assert.equal(ride.status, 201, JSON.stringify(ride.data));
+      const rid = ride.data.ride.id;
+      let from = "";
+      for (const step of ["En route", "Arrived", "Picked up", "Completed"]) {
+        const moved = await call(worker, "/api/rides/" + rid + "/progress", { method: "POST", session: owner.session, body: { step, from } });
+        assert.equal(moved.status, 200, step + " " + JSON.stringify(moved.data));
+        from = step;
+      }
+      const inv = await call(worker, "/api/rides/" + rid + "/invoice", { method: "POST", session: owner.session, body: {} });
+      assert.equal(inv.status, 200, JSON.stringify(inv.data));
+      return { client, invoice: inv.data.invoice };
+    };
+    const a = await invoiceFor(A, "Rita Regular", "404-555-0401");
+    assert.match(a.invoice.receiptUrl, /^http:\/\/127\.0\.0\.1\/r\/[A-Za-z0-9_-]{43}$/);
+    const again = await call(worker, "/api/invoices/" + a.invoice.id, { session: A.session });
+    assert.equal(again.data.invoice.receiptUrl, a.invoice.receiptUrl, "token is stable");
+    const token = a.invoice.receiptUrl.split("/r/")[1];
+
+    // The page itself is served without a login and is noindex.
+    const page = await worker.fetch("http://127.0.0.1/r/" + token);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("x-robots-tag") || "", /noindex/);
+    assert.match(await page.text(), /\/receipt\.js/);
+    assert.equal((await worker.fetch("http://127.0.0.1/receipt.js")).status, 200);
+
+    // Riders see first names only. No plates, vehicles, emails, phones or internal ids.
+    const view = await call(worker, "/api/receipt/" + token);
+    assert.equal(view.status, 200, JSON.stringify(view.data));
+    assert.deepEqual(view.data.drivers.map((d) => d.firstName), ["Ana", "Sam"]);
+    assert.equal(view.data.selected, "");
+    const raw = JSON.stringify(view.data);
+    for (const leak of ["Lee", "Cruz", "Escalade", "ZZZ9999", "@", samId, "404-555-0401", "Bea"]) assert.equal(raw.includes(leak), false, "leaked " + leak);
+    assert.equal(view.data.number.startsWith("T-"), true);
+
+    // Choose Sam: it lands on the client record as the preferred driver.
+    const key = view.data.drivers.find((d) => d.firstName === "Sam").key;
+    const chosen = await call(worker, "/api/receipt/" + token + "/driver", { method: "POST", body: { driver: key } });
+    assert.equal(chosen.status, 200, JSON.stringify(chosen.data));
+    assert.equal((await call(worker, "/api/clients/" + a.client.id, { session: A.session })).data.client.preferredDriverUserId, samId);
+    assert.equal((await call(worker, "/api/receipt/" + token)).data.selected, key);
+    // An unknown choice (including another company's driver key) is refused and changes nothing.
+    assert.equal((await call(worker, "/api/receipt/" + token + "/driver", { method: "POST", body: { driver: "0123456789abcdef" } })).status, 400);
+    assert.equal((await call(worker, "/api/clients/" + a.client.id, { session: A.session })).data.client.preferredDriverUserId, samId);
+    // Clearing works.
+    assert.equal((await call(worker, "/api/receipt/" + token + "/driver", { method: "POST", body: { driver: "" } })).status, 200);
+    assert.equal((await call(worker, "/api/clients/" + a.client.id, { session: A.session })).data.client.preferredDriverUserId, null);
+    // Browsers must send the app header on writes.
+    const noHeader = await worker.fetch("http://127.0.0.1/api/receipt/" + token + "/driver", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ driver: key }) });
+    assert.equal(noHeader.status, 403);
+
+    // Bad, unknown and cross-company tokens.
+    assert.equal((await call(worker, "/api/receipt/short")).status, 404);
+    assert.equal((await call(worker, "/api/receipt/" + "A".repeat(43))).status, 404);
+    // Company B's owner cannot read A's invoice, and B's own token shows only B's drivers.
+    assert.equal((await call(worker, "/api/invoices/" + a.invoice.id, { session: B.session })).status, 404);
+    const b = await invoiceFor(B, "Ben Rider", "404-555-0402");
+    const bView = await call(worker, "/api/receipt/" + b.invoice.receiptUrl.split("/r/")[1]);
+    assert.deepEqual(bView.data.drivers.map((d) => d.firstName), ["Bea"]);
+
+    // Solo accounts get no receipt link.
+    const s = await invoiceFor(solo, "Solo Rider", "404-555-0403");
+    assert.equal(s.invoice.receiptUrl, "");
+  } finally {
+    if (worker) await worker.stop();
+    await rm(persistTo, { recursive: true, force: true });
+  }
+});
