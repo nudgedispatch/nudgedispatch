@@ -5264,7 +5264,7 @@ async function createInvoice(request, env, rideId) {
   return getInvoice(request, env, id);
 }
 __name(createInvoice, "createInvoice");
-// Dec 3, 2026 (migration 0022): rider receipt link. Public, no login. The token is the only credential, it only
+// Dec 3, 2026 (migration 0021): rider receipt link. Public, no login. The token is the only credential, it only
 // ever reaches one invoice's client, and the page shows the invoice number, amount and driver FIRST NAMES. It never
 // returns plates, vehicles, emails, phones or internal ids.
 const RECEIPT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
