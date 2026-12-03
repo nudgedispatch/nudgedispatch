@@ -131,3 +131,144 @@ test("preferred driver on the client record: set, clear, validate, isolate, clea
     await rm(persistTo, { recursive: true, force: true });
   }
 });
+
+function etDay(offset) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + offset * 86400000));
+}
+
+test("auto-assign: approval uses the preferred driver, warns instead of falling back, override wins; dispatcher and recurring rides fall back", { timeout: 240000 }, async () => {
+  const persistTo = await mkdtemp(join(tmpdir(), "nudge-pref-assign-"));
+  let worker;
+  try {
+    await applyMigrations(persistTo);
+    worker = await boot(persistTo);
+    const A = await openOwner(worker, "owner-a@example.test", "Fleet A");
+    const solo = await openOwner(worker, "solo@example.test", "Solo Co", "individual");
+    const sam = await addDriver(worker, A.session, "Sam Lee");
+    const ana = await addDriver(worker, A.session, "Ana Cruz");
+    const bob = await addDriver(worker, A.session, "Bob Ray");
+    const book = (slug, phone, date, extra = {}) => call(worker, "/api/public/book/" + slug, { method: "POST", body: { name: "Rider " + phone.slice(-4), phone, date, time: "09:00", passengers: 1, pickup: "100 Main St, Alpharetta", dropoff: "ATL Airport", ...extra } });
+    const rideFor = async (session, phone) => (await call(worker, "/api/rides", { session })).data.rides.filter((r) => r.clientPhone === phone);
+    const approve = (id, body = {}) => call(worker, "/api/rides/" + id + "/approve", { method: "POST", session: A.session, body: { fare: "80", ...body } });
+    const prefer = async (phone, driverId) => {
+      const list = await call(worker, "/api/clients", { session: A.session });
+      const client = list.data.clients.find((c) => c.phone === phone);
+      const r = await call(worker, "/api/clients/" + client.id, { method: "PATCH", session: A.session, body: { preferredDriverUserId: driverId } });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return client.id;
+    };
+    const day = etDay(6);
+
+    // 1) Submitting never assigns a driver (no ping before approval); approving does.
+    assert.equal((await book(A.slug, "404-555-0301", day)).status, 201);
+    await prefer("404-555-0301", sam);
+    let [r1] = await rideFor(A.session, "404-555-0301");
+    assert.equal(r1.driverUserId, null, "unassigned until approval");
+    let ok = await approve(r1.id);
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(ok.data.ride.driverUserId, sam);
+    assert.equal(ok.data.autoAssigned, true);
+    assert.equal(ok.data.driverWarning, "");
+
+    // 2) Preferred driver already has a ride that day: unassigned, with a warning, no fallback.
+    assert.equal((await book(A.slug, "404-555-0302", day)).status, 201);
+    await prefer("404-555-0302", sam);
+    let [r2] = await rideFor(A.session, "404-555-0302");
+    ok = await approve(r2.id);
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(ok.data.ride.driverUserId, null);
+    assert.equal(ok.data.autoAssigned, false);
+    assert.match(ok.data.driverWarning, /Sam/);
+    assert.match(ok.data.driverWarning, /already booked/);
+    assert.doesNotMatch(ok.data.driverWarning, /Lee/, "first name only");
+    assert.equal(ok.data.ride.status, "scheduled", "the ride is still approved");
+
+    // 3) A cancelled ride that day does not block the preferred driver.
+    assert.equal((await book(A.slug, "404-555-0303", etDay(7))).status, 201);
+    assert.equal((await book(A.slug, "404-555-0304", etDay(7))).status, 201);
+    await prefer("404-555-0303", ana);
+    await prefer("404-555-0304", ana);
+    const [r3a] = await rideFor(A.session, "404-555-0303");
+    const [r3b] = await rideFor(A.session, "404-555-0304");
+    assert.equal((await approve(r3a.id)).data.ride.driverUserId, ana);
+    assert.equal((await call(worker, "/api/rides/" + r3a.id + "/cancel", { method: "POST", session: A.session, body: {} })).status, 200);
+    ok = await approve(r3b.id);
+    assert.equal(ok.data.ride.driverUserId, ana, "cancelled ride frees the day");
+
+    // 4) Override on the approve form beats the preferred driver; "" leaves it unassigned; bad ids are refused.
+    assert.equal((await book(A.slug, "404-555-0305", etDay(8))).status, 201);
+    await prefer("404-555-0305", sam);
+    const [r4] = await rideFor(A.session, "404-555-0305");
+    const bad = await approve(r4.id, { driverUserId: "00000000-0000-4000-8000-000000000000" });
+    assert.equal(bad.status, 404);
+    assert.equal((await rideFor(A.session, "404-555-0305"))[0].approval, "requested", "refused approve changed nothing");
+    ok = await approve(r4.id, { driverUserId: bob });
+    assert.equal(ok.data.ride.driverUserId, bob);
+    assert.equal(ok.data.autoAssigned, false);
+    assert.equal((await book(A.slug, "404-555-0306", etDay(8))).status, 201);
+    await prefer("404-555-0306", sam);
+    const [r5] = await rideFor(A.session, "404-555-0306");
+    ok = await approve(r5.id, { driverUserId: "" });
+    assert.equal(ok.data.ride.driverUserId, null);
+    assert.equal(ok.data.driverWarning, "");
+
+    // 5) Preferred driver removed from the roster: warning, unassigned.
+    assert.equal((await book(A.slug, "404-555-0307", etDay(9))).status, 201);
+    await prefer("404-555-0307", bob);
+    const [r6] = await rideFor(A.session, "404-555-0307");
+    const clientId6 = (await call(worker, "/api/clients", { session: A.session })).data.clients.find((c) => c.phone === "404-555-0307").id;
+    // Put a stale id back after removal (what a removal that raced with a save would leave).
+    assert.equal((await call(worker, "/api/drivers/" + bob, { method: "DELETE", session: A.session })).status, 200);
+    assert.equal((await call(worker, "/api/clients/" + clientId6, { session: A.session })).data.client.preferredDriverUserId, null);
+    ok = await approve(r6.id);
+    assert.equal(ok.data.ride.driverUserId, null);
+    assert.equal(ok.data.driverWarning, "", "no preferred driver left, nothing to warn about");
+
+    // 6) Dispatcher-created ride: preferred driver; if booked, falls back to the next available driver; override wins.
+    const clients = (await call(worker, "/api/clients", { session: A.session })).data.clients;
+    const rita = clients.find((c) => c.phone === "404-555-0301");
+    const mk = (body) => call(worker, "/api/rides", { method: "POST", session: A.session, body: { clientId: rita.id, time: "10:00", pickup: "Hotel", dropoff: "Airport", passengers: 1, fare: "50", ...body } });
+    const freeDay = etDay(12);
+    let made = await mk({ date: freeDay });
+    assert.equal(made.status, 201, JSON.stringify(made.data));
+    assert.equal(made.data.ride.driverUserId, sam);
+    assert.equal(made.data.autoAssigned, true);
+    made = await mk({ date: freeDay });
+    assert.equal(made.status, 201);
+    assert.equal(made.data.ride.driverUserId, ana, "next available driver (alphabetical: Ana)");
+    assert.equal(made.data.driverFellBack, true);
+    assert.match(made.data.driverWarning, /Sam/);
+    made = await mk({ date: freeDay, driverUserId: ana });
+    assert.equal(made.data.ride.driverUserId, ana, "dispatcher override");
+    assert.equal(made.data.autoAssigned, false);
+    made = await mk({ date: etDay(13), driverUserId: "" });
+    assert.equal(made.data.ride.driverUserId, null, "explicit no driver");
+
+    // 7) Recurring: confirming an occurrence defaults to the preferred driver, falls back, and a schedule driver still wins.
+    const day14 = etDay(14);
+    const sched = await call(worker, "/api/schedules", { method: "POST", session: A.session, body: { clientId: rita.id, time: "05:30", pickup: "100 Main St", dropoff: "ATL Airport", startDate: day14, weekDays: [0, 1, 2, 3, 4, 5, 6], fare: "60" } });
+    assert.equal(sched.status, 201, JSON.stringify(sched.data));
+    const sid = sched.data.schedule.id;
+    let conf = await call(worker, `/api/schedules/${sid}/occurrences/${day14}/confirm`, { method: "POST", session: A.session, body: {} });
+    assert.equal(conf.status, 201, JSON.stringify(conf.data));
+    assert.equal(conf.data.ride.driverUserId, sam);
+    // Book Sam on the next occurrence day, so that one falls back.
+    const day15 = etDay(15);
+    assert.equal((await mk({ date: day15, driverUserId: sam })).data.ride.driverUserId, sam);
+    conf = await call(worker, `/api/schedules/${sid}/occurrences/${day15}/confirm`, { method: "POST", session: A.session, body: {} });
+    assert.equal(conf.status, 201, JSON.stringify(conf.data));
+    assert.equal(conf.data.ride.driverUserId, ana);
+    assert.equal(conf.data.driverFellBack, true);
+
+    // 8) Solo accounts are unchanged: the owner drives.
+    assert.equal((await book(solo.slug, "404-555-0399", day)).status, 201);
+    const [s1] = await rideFor(solo.session, "404-555-0399");
+    const soloOk = await call(worker, "/api/rides/" + s1.id + "/approve", { method: "POST", session: solo.session, body: { fare: "70" } });
+    assert.equal(soloOk.status, 200, JSON.stringify(soloOk.data));
+    assert.ok(soloOk.data.ride.driverUserId, "owner is the driver");
+    assert.equal(soloOk.data.autoAssigned, false);
+  } finally {
+    if (worker) await worker.stop();
+    await rm(persistTo, { recursive: true, force: true });
+  }
+});

@@ -763,7 +763,7 @@ function trialPausedHtml() {
   return `<p class="sub trial-paused">Approving new requests is paused because the free trial has ended. You can still decline.</p>`;
 }
 
-function rideCardHtml(ride, pending) {
+function rideCardHtml(ride, pending, roster) {
   const when = `${esc(ride.date)} · ${esc(time12(ride.time))}`;
   const fare = ride.status === "requested" || !ride.fare || ride.fare === "$0.00" ? "" : " · " + esc(ride.fare);
   const phone = ride.clientPhone ? `<div class="sub">${esc(ride.clientPhone)}</div>` : "";
@@ -771,7 +771,7 @@ function rideCardHtml(ride, pending) {
   const trip = (tripLine(ride) ? `<div class="sub">${esc(tripLine(ride))}</div>` : "") + airportHtml(ride, "div");
   const owner = !(state.me && state.me.role === "driver");
   const quote = pending && owner ? (ride.quote ? quoteBoxHtml(ride.quote) : `<div class="sub">${rideStops(ride).length ? "No estimate: this request has stops, so the client saw Price on request." : "No estimate was shown to the client."}</div>`) : "";
-  const actions = pending && owner ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, `data-fare="${esc(ride.id)}"`, `data-approve="${esc(ride.id)}"`)}<div class="pend-actions"><button class="btn ghost" type="button" data-decline="${esc(ride.id)}">Decline</button></div>` : "";
+  const actions = pending && owner ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, `data-fare="${esc(ride.id)}"`, `data-approve="${esc(ride.id)}"`, roster, `data-drv="${esc(ride.id)}"`)}<div class="pend-actions"><button class="btn ghost" type="button" data-decline="${esc(ride.id)}">Decline</button></div>` : "";
   return `<div class="list-btn${pending ? " pending-request card" : ""}" data-id="${esc(ride.id)}">
       <div class="row"><span class="title">${esc(ride.clientName)}</span><span class="badge ${esc(ride.status)}">${esc(rideBadgeText(ride))}</span></div>
       <div class="sub when">${when}${fare}</div>
@@ -808,10 +808,12 @@ async function renderRides(gen) {
   const emptyRides = driverView ? "No rides assigned to you yet." : "No rides yet. Use + New, or share your booking page from More.";
   if (!rides.length) { list.innerHTML = `<p>${emptyRides}</p>`; return; }
   const pending = rides.filter((ride) => ride.status === "requested");
+  const approveRoster = pending.length && !driverView && state.me && state.me.accountKind === "fleet" && state.me.role === "owner" ? await loadApproveRoster() : null;
+  if (gen !== renderGen) return;
   const rest = rides.filter((ride) => ride.status !== "requested");
   const parts = [];
   if (pending.length && !driverView) {
-    parts.push(`<h2>Needs your approval</h2>` + pending.map((ride) => rideCardHtml(ride, true)).join(""));
+    parts.push(`<h2>Needs your approval</h2>` + pending.map((ride) => rideCardHtml(ride, true, approveRoster)).join(""));
   }
   if (rest.length) {
     if (pending.length && !driverView) parts.push("<h2>Rides</h2>");
@@ -822,16 +824,18 @@ async function renderRides(gen) {
   list.onclick = async (event) => {
     const approve = event.target.closest("[data-approve]");
     const decline = event.target.closest("[data-decline]");
-    if (event.target.closest("[data-fare]") || event.target.closest(".approve-price label") || event.target.closest(".fare-hint")) return;
+    if (event.target.closest("[data-drv]") || event.target.closest(".approve-driver") || event.target.closest("[data-fare]") || event.target.closest(".approve-price label") || event.target.closest(".fare-hint")) return;
     if (approve || decline) {
       event.preventDefault();
       const id = (approve || decline).dataset.approve || (approve || decline).dataset.decline;
       const path = approve ? "/api/rides/" + id + "/approve" : "/api/rides/" + id + "/decline";
       const fareInput = approve ? list.querySelector(`[data-fare="${CSS.escape(id)}"]`) : null;
       if (approve && (!fareInput || !fareOk(fareInput.value))) { formError("Enter the final price to approve."); return; }
-      const next = await api(path, { method: "POST", body: approve ? { fare: fareInput.value.trim() } : {} });
+      const drvSelect = approve ? list.querySelector(`[data-drv="${CSS.escape(id)}"]`) : null;
+      const next = await api(path, { method: "POST", body: approve ? { fare: fareInput.value.trim(), ...approveDriverBody(drvSelect) } : {} });
       if (gen !== renderGen) return;
       if (!next.data.ok) { formError(next.data.error || "Could not update the request."); return; }
+      if (next.data.driverWarning) alert(next.data.driverWarning);
       route();
       return;
     }
@@ -905,7 +909,7 @@ async function renderRide(id, gen) {
       ${ride.notes ? `<p>${esc(ride.notes)}</p>` : ""}
     </article>
     <div class="stack noprint">
-      ${ride.status === "requested" && !driverView ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, 'id="final-fare"', 'id="approve"')}<div class="pend-actions"><button class="btn ghost" id="decline" type="button">Decline</button></div>` : ""}
+      ${ride.status === "requested" && !driverView ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, 'id="final-fare"', 'id="approve"', fleetOwner ? roster : null, 'id="approve-driver"')}<div class="pend-actions"><button class="btn ghost" id="decline" type="button">Decline</button></div>` : ""}
       ${schedule.nav ? `<a class="btn ghost" id="maps" href="${esc(schedule.nav.url)}" target="_blank" rel="noopener">${esc(schedule.nav.label)}</a>` : ""}
       ${flightChipHtml(ride)}
       ${schedule.nextLabel ? `<p class="sub progress-now">Progress: ${esc(schedule.now || "")}</p><button class="btn stage" id="step" type="button">${esc(schedule.nextLabel)}</button><p class="step-note" id="step-note">${esc(stepContactNote(schedule.nextStep, smsInfo))}</p>` : ""}
@@ -1001,9 +1005,10 @@ async function renderRide(id, gen) {
   if (approveBtn) approveBtn.onclick = async () => {
     const fareEl = document.querySelector("#final-fare");
     if (!fareEl || !fareOk(fareEl.value)) return formError("Enter the final price to approve.");
-    const next = await api("/api/rides/" + id + "/approve", { method: "POST", body: { fare: fareEl.value.trim() } });
+    const next = await api("/api/rides/" + id + "/approve", { method: "POST", body: { fare: fareEl.value.trim(), ...approveDriverBody(document.querySelector("#approve-driver")) } });
     if (gen !== renderGen) return;
     if (!next.data.ok) return formError(next.data.error);
+    if (next.data.driverWarning) alert(next.data.driverWarning);
     route();
   };
   const declineBtn = document.querySelector("#decline");
@@ -1240,6 +1245,7 @@ async function renderNewRide(gen) {
       },
     });
     if (!result.data.ok) return formError(result.data.error);
+    if (result.data.driverWarning) alert(result.data.driverWarning);
     location.hash = "#/rides/" + result.data.ride.id;
   };
 }
@@ -2811,9 +2817,27 @@ function fareOk(value) {
 }
 
 // Approve needs a typed final price. The estimate is shown as a suggestion only.
-function approveBlockHtml(ride, inputAttr, buttonAttr) {
+// Fleet owners also get a driver choice. "Automatic" sends nothing, so the server uses the client's preferred driver
+// (or leaves the ride unassigned with a warning). "No driver" sends "" and skips the auto-assign.
+async function loadApproveRoster() {
+  const result = await api("/api/drivers");
+  return result && result.data && result.data.ok ? result.data.drivers || [] : null;
+}
+
+function approveDriverBody(select) {
+  if (!select || select.value === "__auto") return {};
+  return { driverUserId: select.value || "" };
+}
+
+function approveDriverHtml(roster, attr) {
+  if (!roster) return "";
+  const options = roster.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.email || "Driver")}</option>`).join("");
+  return `<label class="approve-driver">Driver<select ${attr}><option value="__auto">Automatic (client's preferred driver)</option><option value="">No driver yet</option>${options}</select></label>`;
+}
+
+function approveBlockHtml(ride, inputAttr, buttonAttr, roster, driverAttr) {
   const suggestion = fareSuggestion(ride);
-  return `<div class="approve-price"><label>Final price $<input inputmode="decimal" ${inputAttr} value="" placeholder="${esc(suggestion ? "Estimate " + suggestion : "e.g. 125")}" autocomplete="off"></label><button class="btn approve" type="button" ${buttonAttr} disabled>Approve</button></div>
+  return `${approveDriverHtml(roster, driverAttr)}<div class="approve-price"><label>Final price $<input inputmode="decimal" ${inputAttr} value="" placeholder="${esc(suggestion ? "Estimate " + suggestion : "e.g. 125")}" autocomplete="off"></label><button class="btn approve" type="button" ${buttonAttr} disabled>Approve</button></div>
     <p class="sub fare-hint">${suggestion ? `Enter the final price to approve. <button type="button" class="linkbtn use-est" data-use="${esc(suggestion)}">Use estimate $${esc(suggestion)}</button>` : "Enter the final price to approve."}</p>`;
 }
 
@@ -3011,6 +3035,7 @@ function wireOccurrenceList(root, gen, after) {
     if (gen !== renderGen) return;
     button.disabled = false;
     if (!result.data.ok) { formError(result.data.error || "Could not update that date."); return; }
+    if (result.data.driverWarning) alert(result.data.driverWarning);
     after();
   });
 }
@@ -3197,11 +3222,12 @@ async function renderOccurrenceEdit(scheduleId, date, gen) {
         fare: form.querySelector("#o-fare").value,
         flight: form.querySelector("#o-flight").value,
         notes: form.querySelector("#o-notes").value,
-        ...(driver ? { driverUserId: driver.value || null } : {}),
+        ...(driver && driver.value ? { driverUserId: driver.value } : {}),
       },
     });
     if (gen !== renderGen) return;
     if (!result.data.ok) return formError(result.data.error);
+    if (result.data.driverWarning) alert(result.data.driverWarning);
     refreshScheduleBadge();
     location.hash = "#/rides/" + result.data.ride.id;
   };
