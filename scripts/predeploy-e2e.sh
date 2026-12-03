@@ -13,5 +13,6 @@ rm -f "$E2E_STAMP"
 if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
   echo "predeploy-e2e: note: uncommitted changes; the stamp will not match a deploy" >&2
 fi
+node scripts/e2e/assisted-journeys.mjs
 node scripts/e2e/booking-journeys.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"

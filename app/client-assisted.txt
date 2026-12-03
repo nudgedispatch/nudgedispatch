@@ -1,0 +1,197 @@
+/* Assisted booking (nudge-chat). Loaded by book.js only when the company has the add-on paid and on.
+ * A rider types their trip; this panel posts to the chat Worker and fills the booking form the same way the
+ * rider would (setting values and firing change events so book.js keeps its own rules). It never submits and never
+ * shows a price: the rider reviews the form and sends the request themselves.
+ * Messages live only in this tab's memory. Nothing is stored in the browser. */
+(function () {
+  "use strict";
+  var cfg = window.NudgeAssisted;
+  if (!cfg || window.__nudgeAssistedStarted) return;
+  var chatUrl;
+  try {
+    var u = new URL(cfg.chatUrl, location.href);
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"))) return;
+    chatUrl = u.href;
+  } catch (e) { return; }
+  var slug = String(cfg.slug || "");
+  var form = document.getElementById("bf");
+  if (!form || !slug) return;
+  window.__nudgeAssistedStarted = true;
+
+  var MAX = 500;
+  var state = {};
+  var history = [];
+  var turns = 0;
+  var have = {};
+  var expect = null;
+  var busy = false;
+  var panel, log, input, send, busyEl, bodyEl, toggle;
+
+  function el(tag, attrs, text) {
+    var n = document.createElement(tag);
+    for (var k in attrs || {}) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function say(kind, text) {
+    var m = el("div", { class: "abmsg " + kind }, text);
+    log.appendChild(m);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // ---------- filling the form ----------
+  function fire(node, type) { node.dispatchEvent(new Event(type, { bubbles: true })); }
+  function setField(node, value) {
+    if (!node) return false;
+    node.value = value;
+    if (node.value !== String(value)) return false;
+    fire(node, "change");
+    return true;
+  }
+  function hasOption(select, value) {
+    for (var i = 0; i < select.options.length; i++) if (select.options[i].value === value) return true;
+    return false;
+  }
+  // Times on the form are 15-minute steps. A time between steps goes to the nearest one.
+  function nearestTime(hhmm) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ""));
+    if (!m) return "";
+    var mins = Math.min(1425, Math.round((Number(m[1]) * 60 + Number(m[2])) / 15) * 15);
+    return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+  }
+  function hiddenWrap(id) {
+    var w = document.getElementById(id);
+    return !w || w.classList.contains("hidden");
+  }
+  function applyFields(f, problems) {
+    var tripBefore = form.tripType.value;
+    var bad = function (what) { if (problems.indexOf(what) < 0) problems.push(what); };
+    if (f.tripType && f.tripType !== tripBefore && !setField(form.tripType, f.tripType)) bad("trip type");
+    if (f.passengers != null && !setField(form.passengers, String(f.passengers))) bad("passengers");
+    if (f.vehicle && !(hasOption(form.vehicle, f.vehicle) && setField(form.vehicle, f.vehicle))) bad("vehicle");
+    if (f.hours != null && !(hasOption(form.hours, String(f.hours)) && setField(form.hours, String(f.hours)))) bad("hours");
+    if (f.airportSide && f.airportSide !== form.airportSide.value && !(hasOption(form.airportSide, f.airportSide) && setField(form.airportSide, f.airportSide))) bad("airport connection");
+    // The airport side is a terminal choice, not typed text: only fill an address where the form shows an address box.
+    if (f.pickup != null) { if (hiddenWrap("pickupTextWrap")) bad("pickup"); else setField(form.pickup, f.pickup); }
+    if (f.dropoff != null) { if (hiddenWrap("dropoffTextWrap")) bad("drop-off"); else setField(form.dropoff, f.dropoff); }
+    if (Array.isArray(f.stops) && f.stops.length) {
+      var add = document.getElementById("addStop");
+      var rows = function () { return document.querySelectorAll("#stopsList .stop-input"); };
+      while (rows().length < f.stops.length && add && !add.classList.contains("hidden")) add.click();
+      var inputs = rows();
+      for (var i = 0; i < f.stops.length; i++) {
+        if (inputs[i]) { inputs[i].value = f.stops[i]; fire(inputs[i], "change"); } else bad("stop " + (i + 1));
+      }
+    }
+    if (f.date) setField(form.date, f.date) || bad("date");
+    if (f.time) { var t = nearestTime(f.time); (t && setField(form.time, t)) || bad("time"); }
+    if (f.returnDate && form.tripType.value === "round-trip") setField(form.returnDate, f.returnDate) || bad("return date");
+    if (f.returnTime && form.tripType.value === "round-trip") { var rt = nearestTime(f.returnTime); (rt && setField(form.returnTime, rt)) || bad("return time"); }
+    if (f.flight != null) setField(form.flight, f.flight);
+    if (f.luggage != null) setField(form.luggage, String(f.luggage));
+    if (f.notes != null) setField(form.notes, f.notes);
+  }
+  function applyContact(c) {
+    if (!c) return;
+    if (c.name) { setField(form.name, c.name); have.first_name = true; }
+    if (c.phone) { setField(form.phone, c.phone); have.phone = true; }
+    if (c.email) setField(form.email, c.email);
+  }
+
+  // ---------- talking to the chat Worker ----------
+  function setBusy(on) {
+    busy = on;
+    send.disabled = on;
+    busyEl.textContent = on ? "Reading your trip…" : "";
+  }
+  async function ask(text) {
+    if (busy) return;
+    text = String(text || "").replace(/\s+/g, " ").trim();
+    if (!text) return;
+    if (text.length > MAX) { say("note", "Please keep each message under " + MAX + " characters."); return; }
+    say("me", text);
+    setBusy(true);
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 25000);
+    try {
+      var res = await fetch(chatUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "omit",
+        signal: ctl ? ctl.signal : undefined,
+        body: JSON.stringify({ slug: slug, message: text, history: history.slice(-4), state: state, turn: turns, expect: expect, contact_have: have }),
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.ok) {
+        say("note", data.error || "The assistant isn’t available right now. You can fill in the form below instead.");
+        if (data.unavailable) panel.classList.add("hidden");
+        return;
+      }
+      history.push(text);
+      turns += 1;
+      var problems = [];
+      state = data.fields || {};
+      applyFields(state, problems);
+      applyContact(data.contact);
+      expect = Array.isArray(data.missing) && ["name", "last_name", "phone", "email"].indexOf(data.missing[0]) >= 0 ? data.missing[0] : null;
+      say("bot", data.reply || "Done. Please check the form below.");
+      if (problems.length) say("note", "I couldn’t set: " + problems.join(", ") + ". Please check those in the form.");
+    } catch (e) {
+      say("note", "I couldn’t reach the assistant. You can fill in the form below instead.");
+    } finally {
+      clearTimeout(timer);
+      setBusy(false);
+    }
+  }
+
+  // ---------- panel ----------
+  function build() {
+    var head = form.parentNode;
+    panel = el("section", { class: "card abchat", id: "abChat", "aria-label": "Book by typing" });
+    panel.appendChild(el("h2", null, "Book by typing"));
+    panel.appendChild(el("p", { class: "sub" }, "Tell us about your trip in your own words and we’ll fill in the form. You review everything and send the request yourself."));
+    toggle = el("button", { type: "button", class: "btn ghost abtoggle", "aria-expanded": "false", "aria-controls": "abBody" }, "Describe your trip");
+    bodyEl = el("div", { class: "abbody hidden", id: "abBody" });
+    log = el("div", { class: "ablog", role: "log", "aria-live": "polite", "aria-label": "Conversation" });
+    var chips = el("div", { class: "abchips" });
+    ["Airport pickup tomorrow", "Round trip this weekend", "Hourly for an evening"].forEach(function (c) {
+      var b = el("button", { type: "button" }, c);
+      b.onclick = function () { input.value = c + " "; input.focus(); };
+      chips.appendChild(b);
+    });
+    var f = el("form", { class: "abform", novalidate: "novalidate" });
+    var label = el("label", { for: "abInput" }, "Your trip");
+    input = el("textarea", { id: "abInput", maxlength: String(MAX), placeholder: "Example: Two of us from the airport to a downtown hotel tomorrow at 6 pm", autocomplete: "off" });
+    busyEl = el("div", { class: "abbusy", role: "status" });
+    var row = el("div", { class: "abrow" });
+    send = el("button", { type: "submit", class: "btn" }, "Send");
+    row.appendChild(send);
+    f.append(label, input, busyEl, row);
+    f.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var v = input.value;
+      input.value = "";
+      ask(v);
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); f.requestSubmit(); }
+    });
+    var fine = "";
+    if (cfg.config && cfg.config.fareNote) fine = cfg.config.fareNote + " ";
+    bodyEl.append(chips, log, f, el("p", { class: "abfine" }, fine + "An AI service reads your trip details to fill the form. Don’t type card numbers. Nothing is booked until you send the request."));
+    panel.append(toggle, bodyEl);
+    head.insertBefore(panel, form);
+    var opened = false;
+    toggle.onclick = function () {
+      opened = !opened;
+      bodyEl.classList.toggle("hidden", !opened);
+      toggle.setAttribute("aria-expanded", opened ? "true" : "false");
+      toggle.textContent = opened ? "Hide" : "Describe your trip";
+      if (opened) {
+        if (!log.childNodes.length) say("bot", (cfg.config && cfg.config.serviceArea ? "We serve " + cfg.config.serviceArea + ". " : "") + "Where are you going, and when?");
+        input.focus();
+      }
+    };
+  }
+  build();
+})();

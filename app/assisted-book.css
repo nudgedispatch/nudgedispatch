@@ -1,0 +1,20 @@
+/* Assisted booking panel on /book/<slug>/. Served from this origin (the page CSP allows no inline styles). */
+.abchat { margin: 0 0 14px; }
+.abchat h2 { margin: 0 0 4px; }
+.abchat .abtoggle { width: 100%; }
+.abchat .abbody { margin-top: 10px; }
+.abchat .ablog { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px 0 10px; }
+.abchat .abmsg { max-width: 92%; padding: 10px 12px; border-radius: 14px; font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; }
+.abchat .abmsg.bot { align-self: flex-start; background: #101010; border: 1px solid var(--line); }
+.abchat .abmsg.me { align-self: flex-end; background: var(--teal); color: #111; }
+.abchat .abmsg.note { align-self: stretch; max-width: 100%; background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 15px; }
+.abchat form.abform { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.abchat textarea { min-height: 72px; }
+.abchat .abrow { display: flex; gap: 8px; }
+.abchat .abrow .btn { flex: 1; }
+.abchat .abfine { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+.abchat .abchips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.abchat .abchips button { min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: #101010; font-size: 15px; }
+.abchat .abchips button:focus-visible, .abchat .abtoggle:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+.abchat .abbusy { color: var(--muted); font-size: 15px; min-height: 20px; }
+@media (min-width: 700px) { .abchat .abrow .btn { flex: 0 0 auto; min-width: 140px; } }
