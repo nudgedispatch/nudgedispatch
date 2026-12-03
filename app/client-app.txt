@@ -1092,12 +1092,21 @@ async function renderClients(gen) {
   };
 }
 
-function clientForm(client) {
+function preferredDriverSelect(client, roster) {
+  if (!roster) return "";
+  const current = client && client.preferredDriverUserId;
+  const options = roster.map((m) => `<option value="${esc(m.id)}"${current === m.id ? " selected" : ""}>${esc(m.name || m.email || "Driver")}</option>`).join("");
+  return `<label class="full">Preferred driver (optional)<select id="preferred-driver"><option value="">No preferred driver</option>${options}</select></label>
+    <p class="sub full">When you approve this client's requests, this driver is assigned automatically. If they are off or already booked that day, the ride stays unassigned and you see a warning. You can always change the driver.</p>`;
+}
+
+function clientForm(client, roster) {
   return `<form id="f" class="fields">
     <label class="full">Name<input id="name" required value="${esc(client?.name || "")}"></label>
     <label>Phone<input id="phone" type="tel" inputmode="tel" value="${esc(client?.phone || "")}"></label>
     <label>Email<input id="email" type="email" inputmode="email" value="${esc(client?.email || "")}"></label>
     <label class="full">Notes<textarea id="notes">${esc(client?.notes || "")}</textarea></label>
+    ${preferredDriverSelect(client, roster)}
     <p class="err full" id="err"></p>
     <button class="btn full" type="submit">${client ? "Save client" : "Add client"}</button>
   </form>`;
@@ -1107,6 +1116,9 @@ async function renderClientForm(id, gen) {
   setTabs(true);
   let client = null;
   let history = null;
+  const fleetOwner = state.me && state.me.accountKind === "fleet" && state.me.role === "owner";
+  const rosterResult = fleetOwner ? await api("/api/drivers") : null;
+  const roster = rosterResult && rosterResult.data && rosterResult.data.ok ? rosterResult.data.drivers || [] : null;
   if (id) {
     const result = await api("/api/clients/" + id);
     if (gen !== renderGen) return;
@@ -1117,7 +1129,7 @@ async function renderClientForm(id, gen) {
   const archivedNote = client && client.archived
     ? `<section class="note archived-note"><b>Archived${client.archivedAt ? " " + esc(new Date(client.archivedAt).toLocaleDateString()) : ""}</b><br>Hidden from Clients and New ride. Rides, invoices and billed totals are kept.<button class="btn full" type="button" id="restore">Restore client</button></section>`
     : "";
-  shell(`<p class="muted"><a href="#/clients">Clients</a></p><h1>${client ? "Client" : "New client"}</h1>${archivedNote}${clientForm(client)}${client ? `<section class="card" id="schedules"><p class="muted">Loading schedules…</p></section>` : ""}${client && !client.archived && history ? `<button class="btn danger full" type="button" id="delclient">Delete client</button>` : ""}`);
+  shell(`<p class="muted"><a href="#/clients">Clients</a></p><h1>${client ? "Client" : "New client"}</h1>${archivedNote}${clientForm(client, roster)}${client ? `<section class="card" id="schedules"><p class="muted">Loading schedules…</p></section>` : ""}${client && !client.archived && history ? `<button class="btn danger full" type="button" id="delclient">Delete client</button>` : ""}`);
   if (client) paintClientSchedules(id, gen);
   const restoreBtn = document.querySelector("#restore");
   if (restoreBtn) restoreBtn.onclick = async () => {
@@ -1156,6 +1168,8 @@ async function renderClientForm(id, gen) {
       email: document.querySelector("#email").value,
       notes: document.querySelector("#notes").value,
     };
+    const pref = document.querySelector("#preferred-driver");
+    if (pref) body.preferredDriverUserId = pref.value || null;
     const result = id
       ? await api("/api/clients/" + id, { method: "PATCH", body })
       : await api("/api/clients", { method: "POST", body });

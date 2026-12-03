@@ -1251,7 +1251,9 @@ function clientJson(row) {
     updatedAt: row.updated_at,
     // Nov 20, 2026 (migration 0018): archived clients keep their history but are hidden by default.
     archived: !!row.archived_at,
-    archivedAt: row.archived_at || null
+    archivedAt: row.archived_at || null,
+    // Dec 3, 2026 (migration 0021): the driver auto-assigned to this client's rides, or null.
+    preferredDriverUserId: row.preferred_driver_user_id || null
   };
 }
 __name(clientJson, "clientJson");
@@ -4057,7 +4059,7 @@ async function listClients(request, env) {
   let archiveOn = true;
   try {
     rows = await env.DB.prepare(
-      "SELECT id, name, phone, email, notes, created_at, updated_at, archived_at FROM clients WHERE company_id = ? AND archived_at IS " + (archived ? "NOT NULL" : "NULL") + " ORDER BY name COLLATE NOCASE"
+      "SELECT * FROM clients WHERE company_id = ? AND archived_at IS " + (archived ? "NOT NULL" : "NULL") + " ORDER BY name COLLATE NOCASE"
     ).bind(user.companyId).all();
   } catch (err) {
     if (!isMissingArchiveCol(err)) throw err;
@@ -4081,6 +4083,30 @@ function clientFields(body) {
   return { name, phone, email, notes, error: "" };
 }
 __name(clientFields, "clientFields");
+// Dec 3, 2026 (migration 0021). body.preferredDriverUserId: a driver id sets it, "" or null clears it,
+// absent leaves it alone. Fleets only; the driver must be on this company's roster.
+async function readPreferredDriver(env, user, body) {
+  if (body.preferredDriverUserId === void 0) return { set: false, driverId: null };
+  if (user.accountKind !== "fleet") return { set: false, driverId: null };
+  const raw = body.preferredDriverUserId === null || body.preferredDriverUserId === "" ? null : str(body.preferredDriverUserId, 36);
+  if (!raw) return { set: true, driverId: null };
+  const driver = await scheduleDriverFor(env, user, raw);
+  if (driver.error) return { error: driver.error };
+  return { set: true, driverId: driver.driverId };
+}
+__name(readPreferredDriver, "readPreferredDriver");
+async function savePreferredDriver(env, companyId, clientId, driverId) {
+  try {
+    await env.DB.prepare("UPDATE clients SET preferred_driver_user_id = ? WHERE company_id = ? AND id = ?").bind(driverId, companyId, clientId).run();
+  } catch (error) {
+    if (/no such column|preferred_driver/i.test(error instanceof Error ? error.message + " " + String(error.cause || "") : String(error))) {
+      return fail(409, "Database update needed before a preferred driver can be saved.");
+    }
+    throw error;
+  }
+  return null;
+}
+__name(savePreferredDriver, "savePreferredDriver");
 async function createClient(request, env) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
@@ -4090,12 +4116,18 @@ async function createClient(request, env) {
   if (isResponse(body)) return body;
   const fields = clientFields(body);
   if (fields.error) return fail(400, fields.error);
+  const preferred = await readPreferredDriver(env, user, body);
+  if (preferred.error) return preferred.error;
   const now = Date.now();
   const id = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO clients (id, company_id, name, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   ).bind(id, user.companyId, fields.name, fields.phone, fields.email, fields.notes, now, now).run();
-  return json({ ok: true, client: clientJson({ id, ...fields, created_at: now, updated_at: now }) }, 201);
+  if (preferred.set && preferred.driverId) {
+    const saved = await savePreferredDriver(env, user.companyId, id, preferred.driverId);
+    if (saved) return saved;
+  }
+  return json({ ok: true, client: clientJson({ id, ...fields, preferred_driver_user_id: preferred.driverId || null, created_at: now, updated_at: now }) }, 201);
 }
 __name(createClient, "createClient");
 async function ownedClient(env, companyId, id) {
@@ -4140,11 +4172,19 @@ async function updateClient(request, env, id) {
   if (isResponse(body)) return body;
   const fields = clientFields({ ...existing, name: body.name ?? existing.name, phone: body.phone ?? existing.phone, email: body.email ?? existing.email, notes: body.notes ?? existing.notes });
   if (fields.error) return fail(400, fields.error);
+  const preferred = await readPreferredDriver(env, user, body);
+  if (preferred.error) return preferred.error;
   const now = Date.now();
   await env.DB.prepare(
     "UPDATE clients SET name = ?, phone = ?, email = ?, notes = ?, updated_at = ? WHERE company_id = ? AND id = ?"
   ).bind(fields.name, fields.phone, fields.email, fields.notes, now, user.companyId, id).run();
-  return json({ ok: true, client: clientJson({ ...existing, ...fields, updated_at: now }) });
+  let preferredId = existing.preferred_driver_user_id || null;
+  if (preferred.set && preferred.driverId !== preferredId) {
+    const saved = await savePreferredDriver(env, user.companyId, id, preferred.driverId);
+    if (saved) return saved;
+    preferredId = preferred.driverId;
+  }
+  return json({ ok: true, client: clientJson({ ...existing, ...fields, preferred_driver_user_id: preferredId, updated_at: now }) });
 }
 __name(updateClient, "updateClient");
 // Owner "Delete client" (Nov 20, 2026). Company owner only; every query is scoped to the owner's company_id.
@@ -5629,6 +5669,13 @@ async function deleteDriver(request, env, id) {
   statements.push(env.DB.prepare("DELETE FROM push_subscriptions WHERE company_id = ? AND user_id = ?").bind(user.companyId, id));
   const results = await env.DB.batch(statements);
   const unassigned = results[1] && results[1].meta ? results[1].meta.changes || 0 : 0;
+  // Migration 0021: nobody keeps a removed driver as their preferred driver. Separate from the batch so
+  // removing a driver still works on a database that has not had 0021 applied yet.
+  try {
+    await env.DB.prepare("UPDATE clients SET preferred_driver_user_id = NULL WHERE company_id = ? AND preferred_driver_user_id = ?").bind(user.companyId, id).run();
+  } catch (error) {
+    if (!/no such column|preferred_driver/i.test(error instanceof Error ? error.message + " " + String(error.cause || "") : String(error))) throw error;
+  }
   return json({ ok: true, unassignedRides: unassigned });
 }
 __name(deleteDriver, "deleteDriver");
