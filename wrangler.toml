@@ -21,6 +21,11 @@ STRIPE_PORTAL_CONFIGURATION = ""
 STRIPE_CARD_PAYMENT_CONFIGURATION = ""
 # Signup Turnstile. Empty locally so tests skip the widget and verification.
 TURNSTILE_SITE_KEY = ""
+# Assisted booking add-on ($10/month). Both empty locally and until deploy: empty means the feature cannot be turned on.
+# ASSISTED_BOOKING_PRICE_ID: Stripe recurring price_... for the $10/month add-on. Created by Jesse in Stripe, never by code. Placeholder.
+# NUDGE_CHAT_URL: origin of the nudge-chat Worker, e.g. https://chat.nudgedispatch.com. Set only after that Worker is deployed.
+ASSISTED_BOOKING_PRICE_ID = ""
+NUDGE_CHAT_URL = ""
 
 # Shell scripts are .txt so Wrangler imports them as text. The Worker still
 # serves them at /app.js, /sw.js, /book.js, and /book/<slug>/sw.js.

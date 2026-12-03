@@ -28,6 +28,8 @@ export interface NudgeEnv {
   GOOGLE_MAPS_SERVER_KEY?: string;
   /** sk_ or rk_ test or live key. A live key is used only when STRIPE_MODE is live. */
   STRIPE_SECRET_KEY?: string;
+  ASSISTED_BOOKING_PRICE_ID?: string;
+  NUDGE_CHAT_URL?: string;
   /** Unset allows test keys only. Set to live together with a live secret key. test also allowed. */
   STRIPE_MODE?: string;
   STRIPE_WEBHOOK_SECRET?: string;

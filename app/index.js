@@ -1479,13 +1479,19 @@ async function bookingAllowed(env, request, slug) {
 __name(bookingAllowed, "bookingAllowed");
 async function publicBookingCompany(env, slug) {
   if (typeof slug !== "string" || !BOOKING_SLUG_RE.test(slug)) return null;
-  const row = await env.DB.prepare(
-    `SELECT c.id, c.status, c.name, c.booking_slug, c.created_at, c.trial_status, c.trial_started_at, c.trial_ride_limit,
-            c.trial_days, c.trial_ended_at, c.trial_end_reason, c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at, s.business_name, s.logo_data_url, s.theme_color, s.brand_json, s.website, s.phone AS contact_phone, s.email AS contact_email
+  const sql = (extra) => `SELECT c.id, c.status, c.name, c.booking_slug, c.created_at, c.trial_status, c.trial_started_at, c.trial_ride_limit,
+            c.trial_days, c.trial_ended_at, c.trial_end_reason, c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at,${extra} s.business_name, s.logo_data_url, s.theme_color, s.brand_json, s.website, s.phone AS contact_phone, s.email AS contact_email
      FROM companies c
      LEFT JOIN invoice_settings s ON s.company_id = c.id
-     WHERE c.booking_slug = ?`
-  ).bind(slug).first();
+     WHERE c.booking_slug = ?`;
+  let row;
+  try {
+    row = await env.DB.prepare(sql(" c.assisted_booking_enabled, c.assisted_booking_grant, c.assisted_booking_paid_through,")).bind(slug).first();
+  } catch (error) {
+    // Migration 0022 not applied yet: the booking page keeps working, assisted booking just stays off.
+    if (!String(error && error.message).includes("assisted_booking")) throw error;
+    row = await env.DB.prepare(sql("")).bind(slug).first();
+  }
   if (!row || row.status !== "active") return null;
   return row;
 }
@@ -1807,7 +1813,9 @@ async function getPublicBook(request, env, slug) {
     quotes: await publicQuoteInfo(env, company.id, settings),
     airports: publicAirportInfo(settings.airports),
     capacities: settings.capacities,
-    places: placesEnabled(env)
+    places: placesEnabled(env),
+    // Only while assisted booking is on AND still paid (checked now, not remembered) and the chat Worker is configured.
+    ...(assistedActive(company) && assistedChatOrigin(env) ? { assistedBooking: { enabled: true, chatUrl: assistedChatOrigin(env) + "/api/chat", config: await loadAssistedConfig(env, company.id) } } : {})
   });
 }
 __name(getPublicBook, "getPublicBook");
@@ -2389,6 +2397,158 @@ async function putBookingSettings(request, env) {
   return json({ ok: true, settings: { airports, capacities, flightRules: rules } });
 }
 __name(putBookingSettings, "putBookingSettings");
+// ---- Assisted booking add-on ($10/month, optional, ships off) ----
+// The owner's switch and the add-on's payment are separate: the server refuses to turn it on until the add-on is paid
+// (see app/assisted-booking.js), and the public booking page only gets the assistant while it is on and still paid.
+const ASSISTED_ROW_COLS = "id, name, stripe_customer_id, stripe_subscription_id, billing_status, billing_paid_through, billing_last_paid_at, assisted_booking_enabled, assisted_booking_updated_at, assisted_booking_grant, assisted_booking_paid_through, assisted_booking_item_id";
+async function assistedRow(env, companyId) {
+  return env.DB.prepare(`SELECT ${ASSISTED_ROW_COLS} FROM companies WHERE id = ?`).bind(companyId).first();
+}
+__name(assistedRow, "assistedRow");
+async function loadAssistedConfig(env, companyId) {
+  try {
+    const row = await env.DB.prepare("SELECT assisted_booking_json FROM booking_settings WHERE company_id = ?").bind(companyId).first();
+    return parseAssistedConfig(row && row.assisted_booking_json);
+  } catch {
+    return parseAssistedConfig("");
+  }
+}
+__name(loadAssistedConfig, "loadAssistedConfig");
+// Remove the add-on's Stripe subscription item so it is not billed again. Nothing is refunded; the paid period stays paid.
+async function endAssistedItem(env, row) {
+  if (!row.assisted_booking_item_id) return "";
+  try {
+    await stripe(env, "DELETE", "/v1/subscription_items/" + encodeURIComponent(row.assisted_booking_item_id), { proration_behavior: "none" });
+  } catch (error) {
+    if (!(error instanceof StripeError && error.status === 404)) return "Assisted booking is off, but its monthly charge could not be ended automatically. Nudge will end it.";
+  }
+  await env.DB.prepare("UPDATE companies SET assisted_booking_item_id = NULL WHERE id = ?").bind(row.id).run();
+  return "Assisted booking is off and will not renew. The month you already paid for is not refunded.";
+}
+__name(endAssistedItem, "endAssistedItem");
+async function getAssistedBooking(request, env) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const row = await assistedRow(env, user.companyId);
+  if (!row) return fail(404, "Company not found.");
+  return json({ ok: true, assisted: assistedJson(row, await loadAssistedConfig(env, user.companyId), env) });
+}
+__name(getAssistedBooking, "getAssistedBooking");
+async function putAssistedBooking(request, env) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  if (body.enabled !== void 0 && typeof body.enabled !== "boolean") return fail(400, "enabled must be true or false.");
+  let config = null;
+  if (body.config !== void 0) {
+    const v = sanitizeAssistedConfig(body.config);
+    if (v.error) return fail(400, v.error);
+    config = v.config;
+  }
+  if (body.enabled === void 0 && !config) return fail(400, "Send enabled or config.");
+  const row = await assistedRow(env, user.companyId);
+  if (!row) return fail(404, "Company not found.");
+  const now = Date.now();
+  // The gate: the server decides, whatever the browser says.
+  if (body.enabled === true) {
+    if (!assistedChatOrigin(env)) return fail(409, ASSISTED_UNAVAILABLE_NOTE);
+    const problem = assistedEnableProblem(row, now);
+    if (problem) return fail(403, problem);
+  }
+  let note = "";
+  if (config) {
+    const current = await loadBookingSettings(env, user.companyId);
+    await env.DB.prepare(
+      `INSERT INTO booking_settings (company_id, airports_json, capacities_json, flight_rules_json, assisted_booking_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(company_id) DO UPDATE SET assisted_booking_json = excluded.assisted_booking_json, updated_at = excluded.updated_at`
+    ).bind(user.companyId, JSON.stringify(current.airports), JSON.stringify(current.capacities), JSON.stringify(current.flightRules), JSON.stringify(config), now).run();
+  }
+  if (body.enabled !== void 0) {
+    await env.DB.prepare("UPDATE companies SET assisted_booking_enabled = ?, assisted_booking_updated_at = ? WHERE id = ?").bind(body.enabled ? 1 : 0, now, user.companyId).run();
+    await writeAudit(env, user.userId, body.enabled ? "assisted.on" : "assisted.off", "company", user.companyId, { name: row.name, grant: grantOf(row) });
+    if (!body.enabled) note = await endAssistedItem(env, row);
+  }
+  const fresh = await assistedRow(env, user.companyId);
+  return json({ ok: true, assisted: assistedJson(fresh, await loadAssistedConfig(env, user.companyId), env), note });
+}
+__name(putAssistedBooking, "putAssistedBooking");
+function parsePaidThrough(v) {
+  if (v === null) return { value: null };
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return { value: Math.floor(v) };
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}(T[0-9:.+-]+Z?)?$/.test(v)) {
+    const ms = Date.parse(v.length === 10 ? v + "T23:59:59-05:00" : v);
+    if (Number.isFinite(ms)) return { value: ms };
+  }
+  return { error: "paidThrough must be a date like 2027-01-31, a millisecond timestamp, or null." };
+}
+__name(parsePaidThrough, "parsePaidThrough");
+// Platform admin: record how this company pays for assisted booking, and add or remove the Stripe item.
+//   grant none   = billed on the company's Stripe subscription (add the item; the paid invoice sets paid-through)
+//   grant paid   = payment collected outside Stripe (needs paidThrough in the future), e.g. an invoice
+//   grant comped = charge waived (paidThrough optional)
+async function platformAssistedChange(request, env, id) {
+  const user = await platformUser(request, env, true);
+  if (isResponse(user)) return user;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  if (body.grant === void 0 && body.paidThrough === void 0 && body.stripeItem === void 0) return fail(400, "Send grant, paidThrough, or stripeItem.");
+  if (body.grant !== void 0 && !ASSISTED_BOOKING_GRANTS.includes(body.grant)) return fail(400, "grant must be none, paid, or comped.");
+  if (body.stripeItem !== void 0 && body.stripeItem !== "add" && body.stripeItem !== "remove") return fail(400, "stripeItem must be add or remove.");
+  const row = await assistedRow(env, id);
+  if (!row) return fail(404, "No company with that id.");
+  const now = Date.now();
+  const grant = body.grant === void 0 ? grantOf(row) : body.grant;
+  let through = row.assisted_booking_paid_through || null;
+  if (body.paidThrough !== void 0) {
+    const v = parsePaidThrough(body.paidThrough);
+    if (v.error) return fail(400, v.error);
+    through = v.value;
+  }
+  if (grant === "paid" && !(through && through > now)) return fail(400, "A paid grant needs a paid-through date in the future.");
+  if (grant === "comped" && through && through <= now) return fail(400, "A comped grant with a paid-through date needs it in the future.");
+  let itemId = row.assisted_booking_item_id || null;
+  let stripeNote = "";
+  if (body.stripeItem === "add") {
+    if (grant !== "none") return fail(409, "Grants are billed outside Stripe. Set grant to none to add the Stripe item.");
+    const priceId = assistedPriceId(env);
+    if (!priceId) return fail(409, "The Stripe price for assisted booking is not set up yet (ASSISTED_BOOKING_PRICE_ID). Nothing was added.");
+    if (!row.stripe_subscription_id || !payingNow(row, now)) return fail(409, "The company has to be a paying Stripe customer before this can be added.");
+    try {
+      const sub = await liveSubscription(env, row.stripe_subscription_id);
+      if (!sub) return fail(409, "The Stripe " + stripeModeWord(env) + " subscription is canceled.");
+      if (sub.status === "incomplete") return fail(409, "The first invoice on this Stripe " + stripeModeWord(env) + " subscription is not paid yet.");
+      const have = ((sub.items && sub.items.data) || []).find((it) => it.price && it.price.id === priceId);
+      if (have) {
+        itemId = have.id;
+        stripeNote = "The add-on is already on the subscription.";
+      } else {
+        // always_invoice: Stripe bills the prorated first period now; its paid invoice sets paid-through (webhook).
+        const item = await stripe(env, "POST", "/v1/subscription_items", { subscription: sub.id, price: priceId, quantity: 1, proration_behavior: "always_invoice", metadata: { app: "nudge-dispatch", company_id: row.id, addon: "assisted-booking" } }, `assisted-item-${row.id}-${now}`);
+        itemId = item.id;
+        stripeNote = "Added to the Stripe " + stripeModeWord(env) + " subscription. It can be turned on once that invoice is paid.";
+      }
+    } catch (error) {
+      return stripeFail(env, error);
+    }
+  } else if (body.stripeItem === "remove") {
+    if (row.assisted_booking_item_id) stripeNote = (await endAssistedItem(env, row)) || "";
+    itemId = null;
+    if (stripeNote.includes("could not be ended")) return fail(502, stripeNote);
+  }
+  const next = { ...row, assisted_booking_grant: grant, assisted_booking_paid_through: through };
+  const stillPaid = assistedPaid(next, now).paid;
+  await env.DB.prepare("UPDATE companies SET assisted_booking_grant = ?, assisted_booking_paid_through = ?, assisted_booking_item_id = ?, assisted_booking_updated_at = ?, assisted_booking_enabled = CASE WHEN ? = 1 THEN assisted_booking_enabled ELSE 0 END WHERE id = ?")
+    .bind(grant, through, itemId, now, stillPaid ? 1 : 0, id).run();
+  await writeAudit(env, user.userId, "assisted.billing", "company", id, { name: row.name, grant, paid_through: through, stripe_item: body.stripeItem || "" });
+  const fresh = await assistedRow(env, id);
+  return json({ ok: true, id, assisted: assistedJson(fresh, await loadAssistedConfig(env, id), env), note: stripeNote });
+}
+__name(platformAssistedChange, "platformAssistedChange");
 // Address suggestions for the booking page. Same-origin proxy so no Google key is in the page.
 // Off unless PLACES_AUTOCOMPLETE=on and GOOGLE_MAPS_SERVER_KEY has the Places API (New) enabled.
 async function postPublicPlaces(request, env, slug) {
@@ -2894,6 +3054,10 @@ async function handleApi(request, env) {
     if (path === "/api/rate-sheet/preview" && method === "POST") return previewRateSheet(request, env);
     if (path === "/api/booking-settings" && method === "GET") return getBookingSettings(request, env);
     if (path === "/api/booking-settings" && method === "PUT") return putBookingSettings(request, env);
+    if (path === "/api/assisted-booking" && method === "GET") return getAssistedBooking(request, env);
+    if (path === "/api/assisted-booking" && method === "PUT") return putAssistedBooking(request, env);
+    const platformAssisted = /^\/api\/platform\/companies\/([0-9a-f-]{36})\/assisted-booking$/.exec(path);
+    if (platformAssisted && method === "POST") return platformAssistedChange(request, env, platformAssisted[1]);
     const publicPlaces = /^\/api\/public\/book\/([^/]+)\/places$/.exec(path);
     if (publicPlaces && method === "POST") return postPublicPlaces(request, env, decodeURIComponent(publicPlaces[1]));
     const publicQuote = /^\/api\/public\/book\/([^/]+)\/quote$/.exec(path);
@@ -3897,6 +4061,11 @@ async function applyStripeEvent(env, event) {
          billing_paid_through = CASE WHEN ? IS NULL THEN billing_paid_through ELSE MAX(COALESCE(billing_paid_through, 0), ?) END,
          billing_updated_at = ? WHERE id = ?`
     ).bind(createdMs || now, through, through, now, company.id).run();
+    // Assisted booking add-on ($10/month): only an invoice line carrying its own price moves its paid-through date.
+    const addOnThrough = assistedLinePaidThrough(obj, assistedPriceId(env));
+    if (addOnThrough) {
+      await env.DB.prepare("UPDATE companies SET assisted_booking_paid_through = MAX(COALESCE(assisted_booking_paid_through, 0), ?), assisted_booking_updated_at = ? WHERE id = ?").bind(addOnThrough, now, company.id).run();
+    }
     if (stale) return { companyId: company.id, result: "paid recorded (older event, status kept)" };
     // A real payment. For a self-serve trial this also records the conversion if Stripe ended the trial itself.
     await env.DB.prepare(
@@ -6260,6 +6429,7 @@ import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJs
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
 import { billingAccess, billingBanner, lockedView, lockedMessage } from "./access.js";
 import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
+import { assistedActive, assistedChatOrigin, assistedEnableProblem, assistedJson, assistedLinePaidThrough, assistedPaid, assistedPriceId, grantOf, parseAssistedConfig, sanitizeAssistedConfig, ASSISTED_BOOKING_GRANTS, ASSISTED_UNAVAILABLE_NOTE } from "./assisted-booking.js";
 import { verifyStripeSignature, HANDLED_EVENTS, subStatusToBilling, refsOf, paidThroughMs, webhookLivemodeDecision } from "./stripe_webhook.js";
 import { usCanadaE164, onMyWayMessage, arrivedMessage, sendBlandSms, textingProblem, recipientProblem, smsMode } from "./sms.js";
 import { meetingPointForArrived } from "./progress-nav.js";

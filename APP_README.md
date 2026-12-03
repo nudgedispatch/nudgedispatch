@@ -131,6 +131,16 @@ Quote or website links can prefill the booking page: `/book/<slug>?airport=picku
 
 Each booking page has a shareable QR page at `/book/<slug>/qr/` (Settings, Your booking page, QR code). It shows the logo, a QR for `/book/<slug>/` (error correction H, encoded in the Worker with the vendored MIT `app/vendor/qrcodegen.js`), Share (Web Share with the PNG where supported, else copy link) and Save image. Images: `/book/<slug>/qr.png` and `/book/<slug>/qr.svg`. It has its own manifest and service worker scoped to `/book/<slug>/qr/`, so Add to Home Screen opens straight to the QR. The PNG gets the logo overlay only for PNG logos. Local checks: `node scripts/e2e/qr-shots.mjs [logo.png] [logo.webp]`.
 
+## Assisted booking add-on ($10/month, Dec 3, 2026)
+
+Optional, off by default, any company can opt in from More (owner only). A typed assistant on `/book/<slug>/` fills the booking form; the rider reviews and sends the request themselves. It never submits and never quotes a price. The assistant runs in the separate `nudge-chat` Worker (`chat-worker/`, see its README); this Worker holds the switch, the payment gate, and the per-company wording.
+
+- Migration `0022_assisted_booking.sql` (additive, defaults off). Apply it before deploying this code. If the code goes out first, the booking page still works (the public query falls back) and assisted booking stays off.
+- Gate (server side, `app/assisted-booking.js`): `PUT /api/assisted-booking {enabled:true}` is refused (403) unless the add-on is paid. Paid means, for Stripe-billed companies, `payingNow()` AND `assisted_booking_paid_through` in the future; that date is set only by the `invoice.paid` webhook for an invoice line carrying `ASSISTED_BOOKING_PRICE_ID`. The public book payload re-checks on every request, so a lapse, cancellation, or past-due period drops the assistant with no cleanup job.
+- Platform admin: `POST /api/platform/companies/<id>/assisted-booking` with `{stripeItem:"add"|"remove"}` (adds the $10 price to the company's subscription, `always_invoice`), `{grant:"paid", paidThrough:"YYYY-MM-DD"}` (billed outside Stripe, e.g. an invoice), `{grant:"comped"}` (waived), `{grant:"none"}` (back to Stripe rules; switches it off if nothing is paid). Audited as `assisted.*`.
+- Owner turns it off: the Stripe item is deleted with no proration and no refund; the paid month stays paid.
+- Config (empty in the repo, set at deploy): `ASSISTED_BOOKING_PRICE_ID` (recurring $10/month Stripe price, created by hand in Stripe) and `NUDGE_CHAT_URL` (origin of the deployed nudge-chat Worker). Either empty means the card is hidden and it cannot be turned on. No Stripe objects are created by code.
+
 ## Booking deploy gate
 
 `scripts/predeploy-e2e.sh` (CI job `booking-walkthrough`) runs real client journeys at 390px and 1024px on a local Worker with a throwaway D1: quote links with the airport prefilled, switching the airport connection both ways, the passenger and vehicle rules, through review. It blocks any real submit. `scripts/deploy-prod.sh` refuses to deploy unless `npm run check` and that walkthrough passed on the same clean commit, and `NUDGE_DEPLOY_CONFIRM=yes` is set. It never applies D1 migrations.
