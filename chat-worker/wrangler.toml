@@ -1,0 +1,44 @@
+# nudge-chat: assisted-booking chat for Nudge booking pages (Workers AI).
+# NOT CREATED ON THE ACCOUNT. This file is the config for a later deploy that needs Jesse's typed OK.
+# No secrets: Workers AI uses the AI binding; the company check is a public GET on nudge-app through a service binding.
+# Account: set CLOUDFLARE_ACCOUNT_ID in the deploy shell (same account as nudge-app and irongate-chat, so the
+# Workers AI free allowance of 10,000 neurons/day is shared with Iron Gate; see the caps below).
+name = "nudge-chat"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[ai]
+binding = "AI"
+
+# GET /api/public/book/<slug>: tells the chat whether the company has assisted booking paid and on.
+[[services]]
+binding = "APP"
+service = "nudge-app"
+
+# Per-IP burst limit: 8 messages / 60 s. namespace_id is any unused integer on the account.
+[[ratelimits]]
+name = "CHAT_RL"
+namespace_id = "24101"
+simple = { limit = 8, period = 60 }
+
+# Daily caps (best effort). Counters only: no rider text or contact details are stored.
+# DEPLOY STEP (not done): create the namespace and replace the id below.
+#   npx wrangler kv namespace create nudge-chat-kv
+[[kv_namespaces]]
+binding = "CHAT_KV"
+id = "REPLACE_WITH_NUDGE_CHAT_KV_ID"
+
+[vars]
+ALLOWED_ORIGINS = "https://app.nudgedispatch.com"
+MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+# ~25-30 neurons per message. Workers AI free tier is 10,000 neurons/day for the whole account.
+# Iron Gate's chat is capped at 150 messages/day (~3,750 neurons) and is reserved first.
+# Nudge: 120 messages/day in total (~3,600 neurons), 60 per company, 25 per IP. Total worst case ~7,350 of 10,000.
+DAILY_CAP = "120"
+SLUG_DAILY_CAP = "60"
+IP_DAILY_CAP = "25"
+
+[observability]
+enabled = true

@@ -6,10 +6,11 @@
   "scripts": {
     "dev": "wrangler dev --local --ip 127.0.0.1 --port 8787",
     "build": "wrangler deploy --dry-run --outdir dist",
+    "build:chat": "wrangler deploy --dry-run --outdir dist-chat --config chat-worker/wrangler.toml",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "node --test",
-    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build && npm run build:chat",
     "e2e:booking": "bash scripts/predeploy-e2e.sh",
     "deploy:prod": "bash scripts/deploy-prod.sh"
   },

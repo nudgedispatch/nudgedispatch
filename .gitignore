@@ -7,3 +7,4 @@ scripts/seed-local.sql
 .DS_Store
 .predeploy/
 e2e-artifacts/
+dist-chat/
