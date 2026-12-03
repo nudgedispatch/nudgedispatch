@@ -1993,6 +1993,69 @@ async function postPublicBook(request, env, slug) {
   }, 201);
 }
 __name(postPublicBook, "postPublicBook");
+// Dec 3, 2026: preferred-driver auto-assign. Fleets only (a solo account's only driver is the owner).
+// "Unavailable" means the driver is off the roster (removed) or already has another non-cancelled ride that
+// day. There is no availability calendar. Approval never falls back (the ride stays unassigned with a
+// warning); dispatcher-created and confirmed recurring rides fall back to the next available driver.
+async function clientPreferredDriver(env, companyId, clientId) {
+  try {
+    const row = await env.DB.prepare("SELECT preferred_driver_user_id AS id FROM clients WHERE company_id = ? AND id = ?").bind(companyId, clientId).first();
+    return row && row.id ? row.id : null;
+  } catch {
+    return null;
+  }
+}
+__name(clientPreferredDriver, "clientPreferredDriver");
+async function driverBookedOn(env, companyId, driverId, dates, excludeRideIds) {
+  const skip = excludeRideIds.filter(Boolean);
+  for (const date of dates.filter(Boolean)) {
+    const marks = skip.map(() => "?").join(", ");
+    const row = await env.DB.prepare(
+      `SELECT 1 AS hit FROM rides WHERE company_id = ? AND driver_user_id = ? AND pickup_date = ? AND status != 'cancelled'${skip.length ? ` AND id NOT IN (${marks})` : ""} LIMIT 1`
+    ).bind(companyId, driverId, date, ...skip).first();
+    if (row) return date;
+  }
+  return "";
+}
+__name(driverBookedOn, "driverBookedOn");
+async function driverFirstName(env, companyId, driverId) {
+  const row = await env.DB.prepare("SELECT name FROM drivers WHERE company_id = ? AND user_id = ?").bind(companyId, driverId).first();
+  return row && row.name ? firstNameOf(row.name) : "Your preferred driver";
+}
+__name(driverFirstName, "driverFirstName");
+function firstNameOf(name) {
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  return first.slice(0, 40);
+}
+__name(firstNameOf, "firstNameOf");
+async function pickDriver(env, user, clientId, dates, { fallback = false, excludeRideIds = [] } = {}) {
+  const none = { driverId: null, autoAssigned: false, fellBack: false, warning: "" };
+  if (user.accountKind !== "fleet") return none;
+  const preferred = await clientPreferredDriver(env, user.companyId, clientId);
+  if (!preferred) return none;
+  const onRoster = await activeDriver(env, user.companyId, preferred);
+  const bookedOn = onRoster ? await driverBookedOn(env, user.companyId, preferred, dates, excludeRideIds) : "";
+  if (onRoster && !bookedOn) return { driverId: preferred, autoAssigned: true, fellBack: false, warning: "" };
+  const name = await driverFirstName(env, user.companyId, preferred);
+  const why = onRoster ? "is already booked on " + bookedOn : "is no longer on the roster";
+  if (fallback) {
+    const rows = await env.DB.prepare(
+      `${DRIVER_ROWS} AND m.role = 'driver' ORDER BY COALESCE(NULLIF(d.name, ''), u.email) COLLATE NOCASE`
+    ).bind(user.companyId).all();
+    for (const row of rows.results || []) {
+      if (row.id === preferred) continue;
+      if (await driverBookedOn(env, user.companyId, row.id, dates, excludeRideIds)) continue;
+      return { driverId: row.id, autoAssigned: true, fellBack: true, warning: name + " " + why + ", so this ride went to " + firstNameOf(row.driver_name || "") + " instead. Change the driver if you prefer." };
+    }
+  }
+  return { driverId: null, autoAssigned: false, fellBack: false, warning: name + " " + why + ". This ride is unassigned: choose a driver." };
+}
+__name(pickDriver, "pickDriver");
+function driverNote(pick) {
+  const p = pick || {};
+  return { autoAssigned: !!p.autoAssigned, driverFellBack: !!p.fellBack, driverWarning: p.warning || "" };
+}
+__name(driverNote, "driverNote");
 async function decideBooking(request, env, id, decision) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
@@ -2003,6 +2066,7 @@ async function decideBooking(request, env, id, decision) {
   if (existing.approval !== "requested") return fail(409, "This request has already been decided.");
   const now = Date.now();
   let result;
+  let pick = null;
   if (decision === "approve") {
     // Declining always works; approving a new request is paused once the trial has ended.
     const trial = await companyTrial(env, user.companyId);
@@ -2016,8 +2080,19 @@ async function decideBooking(request, env, id, decision) {
     if (fareRaw === void 0 || fareRaw === null || fareRaw === "") return fail(400, "Enter the final price to approve.");
     finalCents = parseFare(fareRaw);
     if (finalCents === null) return fail(400, "Enter the final price in dollars, such as 125 or 125.50.");
-    const driverId = user.accountKind === "individual" ? user.userId : existing.driver_user_id;
+    let driverId = user.accountKind === "individual" ? user.userId : existing.driver_user_id;
     const splitOnApprove = !isSplitLeg(existing) && shouldSplitRoundTrip(existing.trip_type, existing.pickup_date, existing.return_date, existing.return_time);
+    if (user.accountKind === "fleet") {
+      if (body.driverUserId !== void 0) {
+        // The dispatcher's choice on the approve form wins. "" or null means leave it unassigned.
+        const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36));
+        if (chosen.error) return chosen.error;
+        driverId = chosen.driverId;
+      } else if (!existing.driver_user_id) {
+        pick = await pickDriver(env, user, existing.client_id, splitOnApprove ? [existing.pickup_date, existing.return_date] : [existing.pickup_date], { fallback: false, excludeRideIds: [existing.id] });
+        driverId = pick.driverId;
+      }
+    }
     if (splitOnApprove) {
       const fares = splitRoundTripFareCents(finalCents, quoteSplitOpts(existing));
       const returnId = crypto.randomUUID();
@@ -2045,7 +2120,7 @@ async function decideBooking(request, env, id, decision) {
       queueRideAlert(request, env, user, returnId, driverId, "assigned");
       const row = await ownedRide(env, user, id);
       const back = await ownedRide(env, user, returnId);
-      return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId] });
+      return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId], ...driverNote(pick) });
     }
     result = await env.DB.prepare("UPDATE rides SET approval = 'approved', status = 'scheduled', driver_user_id = ?, fare_cents = ?, updated_at = ? WHERE company_id = ? AND id = ? AND approval = 'requested'").bind(driverId, finalCents, now, user.companyId, id).run();
     if (result.meta.changes) queueRideAlert(request, env, user, id, driverId, "assigned");
@@ -2056,7 +2131,7 @@ async function decideBooking(request, env, id, decision) {
   }
   if (!result.meta.changes) return fail(409, "This request has already been decided.");
   const row = await ownedRide(env, user, id);
-  return json({ ok: true, ride: row ? rideJson(row, user.role) : null });
+  return json({ ok: true, ride: row ? rideJson(row, user.role) : null, ...driverNote(pick) });
 }
 __name(decideBooking, "decideBooking");
 
@@ -4305,7 +4380,18 @@ async function createRide(request, env) {
   const now = Date.now();
   const id = crypto.randomUUID();
   const f = parsed.fields;
-  const driverId = user.accountKind === "individual" ? user.userId : null;
+  let driverId = user.accountKind === "individual" ? user.userId : null;
+  let pick = null;
+  if (user.accountKind === "fleet") {
+    if (body.driverUserId !== void 0) {
+      const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36));
+      if (chosen.error) return chosen.error;
+      driverId = chosen.driverId;
+    } else {
+      pick = await pickDriver(env, user, f.client_id, [f.pickup_date, f.return_date], { fallback: true });
+      driverId = pick.driverId;
+    }
+  }
   const split = shouldSplitRoundTrip(f.trip_type, f.pickup_date, f.return_date, f.return_time);
   const sameDayReturn = !!(f.trip_type === "round-trip" && f.return_date && f.return_time && !split);
   const cols = "id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, source, trip_type, stops_json, return_date, return_time, group_id, leg";
@@ -4320,14 +4406,19 @@ async function createRide(request, env) {
     await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
     const row = await ownedRide(env, user, id);
     const back = await ownedRide(env, user, returnId);
-    return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId] }, 201);
+    if (driverId && user.accountKind === "fleet") {
+      queueRideAlert(request, env, user, id, driverId, "assigned");
+      queueRideAlert(request, env, user, returnId, driverId, "assigned");
+    }
+    return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId], ...driverNote(pick) }, 201);
   }
   await env.DB.prepare(
     `INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, 'owner', ?, ?, ?, ?, '', NULL)`
   ).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, now, now, f.trip_type, f.stops_json, sameDayReturn ? f.return_date : "", sameDayReturn ? f.return_time : "").run();
   await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
+  if (driverId && user.accountKind === "fleet") queueRideAlert(request, env, user, id, driverId, "assigned");
   const row = await ownedRide(env, user, id);
-  return json({ ok: true, ride: row ? rideJson(row, user.role) : null }, 201);
+  return json({ ok: true, ride: row ? rideJson(row, user.role) : null, ...driverNote(pick) }, 201);
 }
 __name(createRide, "createRide");
 // Regular client schedules (see app/schedules.js and migrations/0007_ride_schedules.sql).
@@ -4598,6 +4689,12 @@ async function confirmOccurrence(request, env, id, occursOn) {
   } else if (s.driver_user_id && await activeDriver(env, user.companyId, s.driver_user_id)) {
     driverId = s.driver_user_id;
   }
+  let pick = null;
+  if (!driverId && user.accountKind === "fleet" && body.driverUserId === void 0) {
+    // No driver on the schedule: use the client's preferred driver, or the next available one.
+    pick = await pickDriver(env, user, f.client_id, [f.pickup_date], { fallback: true });
+    driverId = pick.driverId;
+  }
   const now = Date.now();
   const rideId = crypto.randomUUID();
   try {
@@ -4619,7 +4716,7 @@ async function confirmOccurrence(request, env, id, occursOn) {
   await autoRestoreClient(env, user.companyId, f.client_id, rideId, user.userId, "schedule");
   queueRideAlert(request, env, user, rideId, driverId, "assigned");
   const ride = await ownedRide(env, user, rideId);
-  return json({ ok: true, occursOn, ride: ride ? rideJson(ride, user.role) : null }, 201);
+  return json({ ok: true, occursOn, ride: ride ? rideJson(ride, user.role) : null, ...driverNote(pick) }, 201);
 }
 __name(confirmOccurrence, "confirmOccurrence");
 async function skipOccurrence(request, env, id, occursOn) {
