@@ -2898,6 +2898,10 @@ async function handleApi(request, env) {
     if (publicPlaces && method === "POST") return postPublicPlaces(request, env, decodeURIComponent(publicPlaces[1]));
     const publicQuote = /^\/api\/public\/book\/([^/]+)\/quote$/.exec(path);
     if (publicQuote && method === "POST") return postPublicQuote(request, env, decodeURIComponent(publicQuote[1]));
+    const receiptOne = /^\/api\/receipt\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+    if (receiptOne && method === "GET") return getReceipt(request, env, receiptOne[1]);
+    const receiptDriver = /^\/api\/receipt\/([A-Za-z0-9_-]{1,64})\/driver$/.exec(path);
+    if (receiptDriver && method === "POST") return postReceiptDriver(request, env, receiptDriver[1]);
     const publicBook = /^\/api\/public\/book\/([^/]+)$/.exec(path);
     if (publicBook && method === "GET") return getPublicBook(request, env, decodeURIComponent(publicBook[1]));
     if (publicBook && method === "POST") return postPublicBook(request, env, decodeURIComponent(publicBook[1]));
@@ -5260,6 +5264,93 @@ async function createInvoice(request, env, rideId) {
   return getInvoice(request, env, id);
 }
 __name(createInvoice, "createInvoice");
+// Dec 3, 2026 (migration 0022): rider receipt link. Public, no login. The token is the only credential, it only
+// ever reaches one invoice's client, and the page shows the invoice number, amount and driver FIRST NAMES. It never
+// returns plates, vehicles, emails, phones or internal ids.
+const RECEIPT_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const RECEIPT_TTL_MS = 180 * 24 * 60 * 60 * 1e3;
+async function ensureReceiptToken(env, companyId, invoiceId) {
+  try {
+    const row = await env.DB.prepare("SELECT receipt_token FROM invoices WHERE company_id = ? AND id = ?").bind(companyId, invoiceId).first();
+    if (!row) return "";
+    if (row.receipt_token) return row.receipt_token;
+    const token = randomToken();
+    await env.DB.prepare("UPDATE invoices SET receipt_token = ? WHERE company_id = ? AND id = ? AND receipt_token IS NULL").bind(token, companyId, invoiceId).run();
+    const again = await env.DB.prepare("SELECT receipt_token FROM invoices WHERE company_id = ? AND id = ?").bind(companyId, invoiceId).first();
+    return again && again.receipt_token || "";
+  } catch {
+    return "";
+  }
+}
+__name(ensureReceiptToken, "ensureReceiptToken");
+async function receiptByToken(env, token) {
+  if (!RECEIPT_TOKEN_RE.test(token)) return null;
+  let row;
+  try {
+    row = await env.DB.prepare(
+      `SELECT i.id, i.company_id, i.number, i.amount_cents, i.issued_on, i.created_at, r.client_id, s.business_name, c.name AS company_name, c.kind AS company_kind, c.status AS company_status
+       FROM invoices i
+       JOIN rides r ON r.company_id = i.company_id AND r.id = i.ride_id
+       LEFT JOIN invoice_settings s ON s.company_id = i.company_id
+       LEFT JOIN companies c ON c.id = i.company_id
+       WHERE i.receipt_token = ?`
+    ).bind(token).first();
+  } catch {
+    return null;
+  }
+  if (!row || Date.now() - Number(row.created_at || 0) > RECEIPT_TTL_MS) return null;
+  if (row.company_kind !== "fleet" || row.company_status === "suspended") return null;
+  return row;
+}
+__name(receiptByToken, "receiptByToken");
+async function receiptDrivers(env, token, companyId) {
+  const rows = await env.DB.prepare(`${DRIVER_ROWS} AND m.role = 'driver' ORDER BY COALESCE(NULLIF(d.name, ''), u.email) COLLATE NOCASE`).bind(companyId).all();
+  const out = [];
+  for (const row of rows.results || []) {
+    const firstName = firstNameOf(row.driver_name || "");
+    if (!firstName) continue;
+    out.push({ id: row.id, key: (await sha256Hex(token + ":" + row.id)).slice(0, 16), firstName });
+  }
+  return out;
+}
+__name(receiptDrivers, "receiptDrivers");
+async function getReceipt(request, env, token) {
+  if (!await rateLimitAllow(env, "receipt:" + await sha256Hex("receipt-ip:" + clientIp(request)), 15 * 60 * 1e3, 60)) return fail(429, "Please wait a few minutes and try again.");
+  const row = await receiptByToken(env, token);
+  if (!row) return fail(404, "This link is not valid or has expired.");
+  const drivers = await receiptDrivers(env, token, row.company_id);
+  const preferred = await clientPreferredDriver(env, row.company_id, row.client_id);
+  const selected = drivers.find((d) => d.id === preferred);
+  return json({
+    ok: true,
+    business: row.business_name || row.company_name || "",
+    number: row.number,
+    fare: money(Number(row.amount_cents)),
+    issuedOn: row.issued_on,
+    drivers: drivers.map((d) => ({ key: d.key, firstName: d.firstName })),
+    selected: selected ? selected.key : ""
+  }, 200, { "cache-control": "no-store", "x-robots-tag": "noindex" });
+}
+__name(getReceipt, "getReceipt");
+async function postReceiptDriver(request, env, token) {
+  if (!await rateLimitAllow(env, "receipt-save:" + await sha256Hex("receipt-ip:" + clientIp(request)), 15 * 60 * 1e3, 30)) return fail(429, "Please wait a few minutes and try again.");
+  const row = await receiptByToken(env, token);
+  if (!row) return fail(404, "This link is not valid or has expired.");
+  const body = await readPublicJson(request);
+  if (isResponse(body)) return body;
+  const key = typeof body.driver === "string" ? body.driver : "";
+  let driverId = null;
+  if (key) {
+    const drivers = await receiptDrivers(env, token, row.company_id);
+    const hit = drivers.find((d) => d.key === key);
+    if (!hit) return fail(400, "Choose a driver from the list.");
+    driverId = hit.id;
+  }
+  const saved = await savePreferredDriver(env, row.company_id, row.client_id, driverId);
+  if (saved) return saved;
+  return json({ ok: true }, 200, { "cache-control": "no-store" });
+}
+__name(postReceiptDriver, "postReceiptDriver");
 async function getInvoice(request, env, id) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -5277,6 +5368,11 @@ async function getInvoice(request, env, id) {
   ).bind(user.companyId, id).first();
   if (!row) return fail(404, "Invoice not found.");
   const paypal = invoicePayPalJson(env, row);
+  let receiptUrl = "";
+  if (user.accountKind === "fleet") {
+    const receiptToken = await ensureReceiptToken(env, user.companyId, row.id);
+    if (receiptToken) receiptUrl = new URL(request.url).origin + "/r/" + receiptToken;
+  }
   let payWith = payOptions(parseStoredPaymentMethods(row.payment_methods_json), Number(row.amount_cents), row.number);
   let snapshotText = row.snapshot_text;
   if (paypal.sent) {
@@ -5289,6 +5385,7 @@ async function getInvoice(request, env, id) {
     ok: true,
     invoice: {
       id: row.id,
+      receiptUrl,
       rideId: row.ride_id,
       number: row.number,
       amountCents: row.amount_cents,
@@ -6149,6 +6246,8 @@ import icon512 from "./icons/icon-512.png";
 import icon192Maskable from "./icons/icon-192-maskable.png";
 import icon512Maskable from "./icons/icon-512-maskable.png";
 import bookHtml from "./book.html";
+import receiptHtml from "./receipt.html";
+import receiptJs from "./client-receipt.txt";
 import bookJs from "./client-book.txt";
 import bookSwJs from "./client-book-sw.txt";
 import { composeLogoIcon } from "./icon-compose.js";
@@ -6205,6 +6304,7 @@ var FILES = {
   "/book.js": { body: bookJs, type: "text/javascript; charset=utf-8", cache: "no-store" },
   "/book-qr.js": { body: bookQrJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/book-qr.css": { body: bookQrCss, type: "text/css; charset=utf-8", cache: "no-cache" },
+  "/receipt.js": { body: receiptJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/signup.js": { body: signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" }
 };
 function assetTag(s) {
@@ -6357,6 +6457,9 @@ async function serveShell(request, env) {
   if (url.pathname.startsWith(BRAND_FONT_PATH)) return serveBrandFont(url.pathname.slice(BRAND_FONT_PATH.length));
   let path = url.pathname;
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (/^\/r\/[A-Za-z0-9_-]{1,64}$/.test(path)) {
+    return new Response(receiptHtml, { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", { "x-robots-tag": "noindex, nofollow" }) });
+  }
   if (path === "/signup" || path === "/signup/complete") {
     return new Response(signupHtml, { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-cache", null, CSP_SIGNUP) });
   }

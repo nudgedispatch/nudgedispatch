@@ -1,0 +1,73 @@
+(function () {
+  "use strict";
+  var main = document.getElementById("receipt-main");
+  var token = (location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)\/?$/) || [])[1] || "";
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function show(nodes) {
+    main.textContent = "";
+    nodes.forEach(function (n) { main.appendChild(n); });
+  }
+  function api(path, options) {
+    var init = options || {};
+    init.headers = Object.assign({ "x-nudge-client": "1" }, init.headers || {});
+    return fetch(path, init).then(function (res) {
+      return res.json().catch(function () { return { ok: false, error: "Something went wrong." }; });
+    });
+  }
+  function paint(data) {
+    var nodes = [el("h1", data.business || "Your receipt")];
+    nodes.push(el("p", "Invoice " + data.number + " · " + data.fare + " · " + data.issuedOn, "sub"));
+    if (!data.drivers.length) {
+      nodes.push(el("p", "Thank you for riding with us."));
+      return show(nodes);
+    }
+    nodes.push(el("h2", "Ride with the same driver next time"));
+    nodes.push(el("p", "Choose a driver and we will try to send them on your next ride. It is not a guarantee: if they are off or booked that day, the dispatcher will pick someone.", "note"));
+    var form = el("form", undefined, "fields");
+    var label = el("label", "Preferred driver", "full");
+    var select = el("select");
+    select.id = "driver";
+    var none = el("option", "No preference");
+    none.value = "";
+    select.appendChild(none);
+    data.drivers.forEach(function (d) {
+      var o = el("option", d.firstName);
+      o.value = d.key;
+      if (d.key === data.selected) o.selected = true;
+      select.appendChild(o);
+    });
+    label.appendChild(select);
+    var msg = el("p", "", "sub full");
+    msg.setAttribute("role", "status");
+    var button = el("button", "Save", "btn full");
+    button.type = "submit";
+    form.appendChild(label);
+    form.appendChild(msg);
+    form.appendChild(button);
+    form.onsubmit = function (event) {
+      event.preventDefault();
+      button.disabled = true;
+      msg.textContent = "Saving…";
+      api("/api/receipt/" + token + "/driver", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ driver: select.value })
+      }).then(function (r) {
+        button.disabled = false;
+        msg.textContent = r.ok ? "Saved. Thank you!" : (r.error || "Could not save. Please try again.");
+      });
+    };
+    nodes.push(form);
+    show(nodes);
+  }
+  if (!token) return show([el("p", "This link is not valid.")]);
+  api("/api/receipt/" + token).then(function (data) {
+    if (!data.ok) return show([el("h1", "Receipt not found"), el("p", data.error || "This link is not valid or has expired.")]);
+    paint(data);
+  });
+})();

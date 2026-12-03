@@ -1292,6 +1292,7 @@ async function renderInvoice(id, gen) {
         <tr><td>Passengers</td><td>${esc(trip.passengers)}</td></tr>
         ${trip.flight ? `<tr><td>Flight</td><td>${esc(trip.flight)}</td></tr>` : ""}
       </table>
+      ${invoice.receiptUrl ? `<p class="sub">Rider receipt link (sent with Email and Text): <a href="${esc(invoice.receiptUrl)}" target="_blank" rel="noopener">${esc(invoice.receiptUrl)}</a></p>` : ""}
       ${payWith.length ? `<div class="paywith"><p><strong>Pay with</strong></p><ul>${payWith.map((o) => payOptionHtml(o, invoice.fare)).join("")}</ul></div>${business.paymentInstructions ? `<p><strong>Payment note</strong><br>${esc(business.paymentInstructions)}</p>` : ""}` : `<p><strong>How to pay</strong><br>${esc(business.paymentInstructions || "Pay the operator directly.")}</p>`}
       <p>${esc(business.terms)} ${esc(business.gratuityNote)}</p>
       <p>Nothing was sent automatically.</p>
@@ -1384,12 +1385,14 @@ function invoiceSendLinks(invoice) {
   const phone = String((invoice.billTo && invoice.billTo.phone) || "").replace(/[^\d+]/g, "");
   let body = String(invoice.snapshotText || "").split("\n").filter((line) => !/^Nothing was sent automatically/.test(line)).join("\n").trim();
   if (lines.length && !/(^|\n)Pay with\n/.test(body)) body += "\n\nPay with\n" + lines.join("\n");
+  if (invoice.receiptUrl) body += "\n\nYour receipt, and choose your preferred driver: " + invoice.receiptUrl;
   const mailto = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     ? "mailto:" + encodeURIComponent(email).replace(/%40/g, "@") + "?subject=" + encodeURIComponent(`Invoice ${invoice.number} from ${name}`) + "&body=" + encodeURIComponent(body.replace(/\r?\n/g, "\r\n"))
     : "";
   const text = [`${name}: invoice ${invoice.number} for ${invoice.fare}.`];
   if (lines.length) text.push("Pay with:", ...lines);
   else if (business.paymentInstructions) text.push("How to pay: " + business.paymentInstructions);
+  if (invoice.receiptUrl) text.push("Receipt and driver choice: " + invoice.receiptUrl);
   text.push("Thank you!");
   const sms = phone.replace(/\D/g, "").length >= 7 ? "sms:" + phone + "?&body=" + encodeURIComponent(text.join("\n")) : "";
   return { mailto, sms };
