@@ -114,7 +114,7 @@ test("brand settings: contrast gate, trial gating, admin assisted setup, QR + ma
     // Dark save works (Draft D palette).
     const dark = await call(worker, "/api/brand", { method: "PUT", session: paid.session, body: DARK });
     assert.equal(dark.status, 200, JSON.stringify(dark.data));
-    assert.match((await call(worker, `/book/${paid.slug}/theme.css`)).text, /color-scheme:dark/);
+    assert.match((await call(worker, `/book/${paid.slug}/theme.css`)).text, /color-scheme:only dark/);
 
     // Reset to standard look.
     const reset = await call(worker, "/api/brand", { method: "DELETE", session: paid.session, body: {} });

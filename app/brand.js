@@ -261,6 +261,17 @@ export function brandFontFaces(brand) {
   ).join("")).join("");
 }
 
+export function brandColorScheme(brand) {
+  const tokens = brandTokens(brand);
+  return tokens && tokens.base === "light" ? "only light" : "only dark";
+}
+
+// background-image:linear-gradient(c,c) keeps a solid fill when a browser (Samsung Internet
+// force-dark, Chrome Auto Dark) recolors background-color.
+function solidFill(color) {
+  return `background-color:${color};background-image:linear-gradient(${color},${color})`;
+}
+
 // Full booking page stylesheet for a brand. Loaded after /app.css via /book/<slug>/theme.css.
 // opts.scoped: for the settings live preview (no html rule; selector is a container, not body).
 export function brandCss(brand, selector, opts = {}) {
@@ -270,11 +281,12 @@ export function brandCss(brand, selector, opts = {}) {
   const head = fontStack(t.fonts.heading);
   const body = fontStack(t.fonts.body);
   const dark = t.base === "dark";
+  const scheme = dark ? "only dark" : "only light";
   const hw = t.headWeight;
   let css = brandFontFaces(brand)
-    + (opts.scoped ? "" : `html{background:${t.bg};}`)
-    + `${s}{--bg:${t.bg};--card:${t.paper};--line:${t.line};--teal:${t.accent};--teal-2:${t.accentText};--gold:${t.accent};--gold2:${t.accentText};--text:${t.ink};--muted:${t.muted};color-scheme:${dark ? "dark" : "light"};background:${t.bg};color:${t.ink};${body ? `font-family:${body};` : ""}}`
-    + `${s} .top{background:${t.paper};border-bottom:1px solid ${t.headerRule};padding-top:calc(12px + env(safe-area-inset-top));padding-bottom:12px;}`
+    + (opts.scoped ? "" : `:root,html{${solidFill(t.bg)};color-scheme:${scheme};}`)
+    + `${s}{--bg:${t.bg};--card:${t.paper};--line:${t.line};--teal:${t.accent};--teal-2:${t.accentText};--gold:${t.accent};--gold2:${t.accentText};--text:${t.ink};--muted:${t.muted};color-scheme:${scheme};${solidFill(t.bg)};color:${t.ink};${body ? `font-family:${body};` : ""}}`
+    + `${s} .top{${solidFill(t.paper)};border-bottom:1px solid ${t.headerRule};padding-top:calc(12px + env(safe-area-inset-top));padding-bottom:12px;}`
     + `${s} .logo{width:auto;height:48px;max-width:96px;border-radius:0;background:transparent;}`
     + `${s} .brand{color:${t.ink};}`
     + `${s} .brand .coname{${head ? `font-family:${head};` : ""}font-weight:${hw};font-size:24px;letter-spacing:.01em;line-height:1.1;}`
@@ -285,25 +297,26 @@ export function brandCss(brand, selector, opts = {}) {
     + `${s} .card .title{font-size:22px;}`
     + `${s} label{color:${t.inkSoft};font-weight:500;}`
     + `${s} .muted,${s} .fine,${s} .sub{color:${t.muted};}`
-    + `${s} input,${s} select,${s} textarea{background:${t.fieldBg};border-color:${t.fieldBorder};border-radius:4px;color:${t.ink};}`
+    + `${s} input,${s} select,${s} textarea{${solidFill(t.fieldBg)};border-color:${t.fieldBorder};border-radius:4px;color:${t.ink};}`
     + `${s} input::placeholder,${s} textarea::placeholder{color:${t.muted};opacity:1;}`
     + `${s} input:focus,${s} select:focus,${s} textarea:focus{border-color:${t.accent};box-shadow:0 0 0 3px ${t.accentLight}66;}`
-    + `${s} .btn{background:${t.accent};border-color:${t.accent};color:${t.onAccent};border-radius:2px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;font-size:15px;}`
-    + `${s} .btn:hover:not(:disabled),${s} .btn:focus-visible{background:${t.accentDark};border-color:${t.accentDark};color:${t.onAccentDark};}`
-    + `${s} .btn.ghost{background:transparent;color:${t.ink};border-color:${t.accent};}`
-    + `${s} .btn.ghost:hover:not(:disabled),${s} .btn.ghost:focus-visible{background:${t.accentDark};border-color:${t.accentDark};color:${t.onAccentDark};}`
-    + `${s} .card{background:${t.paper};border-color:${t.line};color:${t.ink};}`
+    + `${s} .btn{${solidFill(t.accent)};border-color:${t.accent};color:${t.onAccent};border-radius:2px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;font-size:15px;}`
+    + `${s} .btn:hover:not(:disabled),${s} .btn:focus-visible{${solidFill(t.accentDark)};border-color:${t.accentDark};color:${t.onAccentDark};}`
+    + `${s} .btn.ghost{background-color:transparent;background-image:none;color:${t.ink};border-color:${t.accent};}`
+    + `${s} .btn.ghost:hover:not(:disabled),${s} .btn.ghost:focus-visible{${solidFill(t.accentDark)};border-color:${t.accentDark};color:${t.onAccentDark};}`
+    + `${s} .card{${solidFill(t.paper)};border-color:${t.line};color:${t.ink};}`
     + `${s} .card.quote,${s} .card.closed-card{border-color:${t.accent};border-left-width:3px;}`
     + `${s} .card.quote .qprice{color:${t.ink};${head ? `font-family:${head};` : ""}}`
     + `${s} .okcard{border-color:${t.accent};}`
-    + `${s} .chip{background:${t.paper};border-color:${t.accent};color:${t.ink};}`
+    + `${s} .chip{${solidFill(t.paper)};border-color:${t.accent};color:${t.ink};}`
+    + `${s} .chip.on,${s} .chip[aria-pressed="true"]{${solidFill(t.accent)};border-color:${t.accent};color:${t.onAccent};}`
     + `${s} .qconfirm,${s} .airport-line{color:${t.accentText};}`
-    + `${s} .quote-box{background:${t.paper};border-color:${t.line};}`
+    + `${s} .quote-box{${solidFill(t.paper)};border-color:${t.line};}`
     + `${s} .quote-box .qlines td{border-top-color:${t.line};}`
-    + `${s} .sugg{background:${t.fieldBg};border-color:${t.line};border-radius:4px;}`
+    + `${s} .sugg{${solidFill(t.fieldBg)};border-color:${t.line};border-radius:4px;}`
     + `${s} .sugg button{color:${t.ink};}`
-    + `${s} .sugg button:hover,${s} .sugg button:focus{background:${t.bg};}`
-    + `${s} .install-hint{background:${t.paper};border-color:${t.accent};color:${t.ink};}`
+    + `${s} .sugg button:hover,${s} .sugg button:focus{${solidFill(t.bg)};}`
+    + `${s} .install-hint{${solidFill(t.paper)};border-color:${t.accent};color:${t.ink};}`
     + `${s} .install-dismiss,${s} .stoprow .stop-remove{color:${t.inkSoft};border-radius:4px;}`
     + `${s} table.review th{color:${t.muted};}`
     + `${s} a{color:${t.ink};text-decoration-color:${t.accent};}`
@@ -335,7 +348,7 @@ export function brandQrCss(brand) {
     + `${s} .qr-frame{border:1px solid ${t.line};}`
     + `${s} .qr-url a{color:${t.ink};text-decoration-color:${t.accent};}`
     + `${s} .qr-btn{border-color:${t.accent};color:${t.ink};border-radius:2px;}`
-    + `${s} .qr-btn.primary{background:${t.accent};color:${t.onAccent};}`
+    + `${s} .qr-btn.primary{${solidFill(t.accent)};color:${t.onAccent};}`
     + `${s} .qr-btn:focus-visible,${s} .qr-url a:focus-visible,${s} .qr-more a:focus-visible{outline-color:${t.accent};}`
     + `${s} .qr-more,${s} .qr-more a,${s} .qr-hint{color:${t.muted};}`
     + `${s} .qr-note{color:${t.accentText};}`;

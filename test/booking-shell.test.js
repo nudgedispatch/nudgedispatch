@@ -52,7 +52,7 @@ test("applyBookingPageHtml keeps the default titles when no company name is give
   assert.match(html, /src="\/book\.js\?v=test"/);
 });
 
-test("the booking page includes a CSP-safe install prompt and v7 service worker cache", () => {
+test("the booking page includes a CSP-safe install prompt and v8 service worker cache", () => {
   assert.match(bookHtml, /id="installBar"/);
   assert.match(bookHtml, /id="installApp"/);
   assert.match(bookHtml, />Install app</);
@@ -64,7 +64,7 @@ test("the booking page includes a CSP-safe install prompt and v7 service worker 
   assert.match(bookJs, /nudge-book-install-dismissed/);
   assert.match(bookJs, /setupInstallPrompt/);
   assert.match(bookJs, /document\.title = companyName/);
-  assert.match(bookSw, /nudge-book-shell-v7/);
+  assert.match(bookSw, /nudge-book-shell-v8/);
 });
 
 test("the booking page header has a hidden website link with a safe target", () => {
@@ -88,4 +88,14 @@ test("the booking page logo is wrapped in a website link that shares setCompanyW
   assert.match(bookJs, /logo\.href = href/);
   assert.match(bookJs, /logo\.target = "_blank"/);
   assert.match(bookJs, /logo\.rel = "noopener noreferrer"/);
+});
+
+test("applyBookingPageHtml sets color-scheme to only light or only dark", () => {
+  const dark = applyBookingPageHtml(bookHtml, {});
+  assert.match(dark, /<meta name="color-scheme" content="only dark">/);
+  const light = applyBookingPageHtml(bookHtml, { colorScheme: "only light" });
+  assert.match(light, /<meta name="color-scheme" content="only light">/);
+  assert.doesNotMatch(light, /content="only dark"/);
+  const fallback = applyBookingPageHtml(bookHtml, { colorScheme: "light" });
+  assert.match(fallback, /<meta name="color-scheme" content="only dark">/);
 });
