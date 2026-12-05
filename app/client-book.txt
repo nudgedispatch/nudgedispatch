@@ -27,23 +27,42 @@
   }
   function setCompanyWebsite(raw) {
     const a = $("#coSite");
-    if (!a) return;
+    const logo = $("#coLogoLink");
     let href = "";
     try {
       const url = new URL(String(raw || "").trim());
       if ((url.protocol === "http:" || url.protocol === "https:") && url.hostname) href = url.href;
     } catch {}
     if (!href) {
-      a.classList.add("hidden");
-      a.removeAttribute("href");
-      a.textContent = "";
+      if (a) {
+        a.classList.add("hidden");
+        a.removeAttribute("href");
+        a.textContent = "";
+      }
+      if (logo) {
+        logo.removeAttribute("href");
+        logo.removeAttribute("target");
+        logo.removeAttribute("rel");
+        logo.removeAttribute("aria-label");
+        logo.setAttribute("tabindex", "-1");
+      }
       return;
     }
-    a.href = href;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.textContent = urlHostname(href) || "Visit website";
-    a.classList.remove("hidden");
+    if (a) {
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = urlHostname(href) || "Visit website";
+      a.classList.remove("hidden");
+    }
+    if (logo) {
+      logo.href = href;
+      logo.target = "_blank";
+      logo.rel = "noopener noreferrer";
+      const labelName = String(companyName || "").trim() || "company";
+      logo.setAttribute("aria-label", "Visit " + labelName + " website");
+      logo.removeAttribute("tabindex");
+    }
   }
   function urlHostname(href) {
     try { return new URL(href).hostname.replace(/\.$/, "") || ""; } catch { return ""; }
