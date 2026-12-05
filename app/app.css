@@ -127,6 +127,8 @@ body.bookpage .top {
   border-bottom: 1px solid var(--line);
 }
 body.bookpage .logo { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; background: #111; flex: 0 0 auto; }
+body.bookpage a.logolink { display: flex; flex: 0 0 auto; align-items: center; width: fit-content; min-width: min-content; line-height: 0; text-decoration: none; color: inherit; }
+body.bookpage a.logolink:not([href]) { cursor: default; }
 body.bookpage .brand { flex: 1; min-width: 0; color: var(--teal); font-weight: 700; font-size: 19px; letter-spacing: .3px; }
 body.bookpage .brand .coname { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.bookpage .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; letter-spacing: 0; }

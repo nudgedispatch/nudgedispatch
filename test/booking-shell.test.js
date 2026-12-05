@@ -52,7 +52,7 @@ test("applyBookingPageHtml keeps the default titles when no company name is give
   assert.match(html, /src="\/book\.js\?v=test"/);
 });
 
-test("the booking page includes a CSP-safe install prompt and v6 service worker cache", () => {
+test("the booking page includes a CSP-safe install prompt and v7 service worker cache", () => {
   assert.match(bookHtml, /id="installBar"/);
   assert.match(bookHtml, /id="installApp"/);
   assert.match(bookHtml, />Install app</);
@@ -64,7 +64,7 @@ test("the booking page includes a CSP-safe install prompt and v6 service worker 
   assert.match(bookJs, /nudge-book-install-dismissed/);
   assert.match(bookJs, /setupInstallPrompt/);
   assert.match(bookJs, /document\.title = companyName/);
-  assert.match(bookSw, /nudge-book-shell-v6/);
+  assert.match(bookSw, /nudge-book-shell-v7/);
 });
 
 test("the booking page header has a hidden website link with a safe target", () => {
@@ -75,4 +75,17 @@ test("the booking page header has a hidden website link with a safe target", () 
   assert.match(bookJs, /setCompanyWebsite\(result\.data\.website\)/);
   assert.match(bookJs, /rel = "noopener noreferrer"/);
   assert.match(bookJs, /target = "_blank"/);
+});
+
+test("the booking page logo is wrapped in a website link that shares setCompanyWebsite", () => {
+  assert.match(bookHtml, /<a id="coLogoLink" class="logolink"><img id="coLogo"/);
+  assert.doesNotMatch(bookHtml, /id="coLogoLink"[^>]*href=/);
+  assert.match(bookJs, /const logo = \$\("#coLogoLink"\)/);
+  assert.match(bookJs, /aria-label", "Visit " \+ labelName \+ " website"/);
+  assert.match(bookJs, /logo\.setAttribute\("tabindex", "-1"\)/);
+  assert.match(bookJs, /logo\.removeAttribute\("href"\)/);
+  assert.match(bookJs, /logo\.removeAttribute\("tabindex"\)/);
+  assert.match(bookJs, /logo\.href = href/);
+  assert.match(bookJs, /logo\.target = "_blank"/);
+  assert.match(bookJs, /logo\.rel = "noopener noreferrer"/);
 });
