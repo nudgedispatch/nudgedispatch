@@ -8,9 +8,14 @@ import {
 import { contrastRatio } from "../app/theme.js";
 import { BRAND_FONT_FILES } from "../app/fonts/brand-fonts.js";
 
-test("tgs (PR #31) brand CSS is byte-for-byte unchanged", () => {
+test("tgs brand CSS matches the current fixture, with only-light color-scheme and force-dark fills", () => {
   const before = readFileSync(new URL("./fixtures/gsl-brand-v1.css", import.meta.url), "utf8");
-  assert.equal(brandCss(JSON.stringify(GSL_BRAND)), before);
+  const css = brandCss(JSON.stringify(GSL_BRAND));
+  assert.equal(css, before);
+  assert.match(css, /:root,html\{background-color:#f5f0e6;background-image:linear-gradient\(#f5f0e6,#f5f0e6\);color-scheme:only light;\}/);
+  assert.match(css, /body\.bookpage\{[^}]*color-scheme:only light;/);
+  assert.match(css, /body\.bookpage \.btn\{background-color:#a8842f;background-image:linear-gradient\(#a8842f,#a8842f\)/);
+  assert.match(css, /body\.bookpage input,body\.bookpage select,body\.bookpage textarea\{background-color:#ffffff;background-image:linear-gradient\(#ffffff,#ffffff\)/);
 });
 
 test("legacy brand without source counts as admin-set and renders on any plan", () => {
@@ -66,10 +71,10 @@ test("deriveBrand: light and dark presets derive readable full palettes", () => 
 
 test("dark CSS covers native controls and errors", () => {
   const css = brandCss(GSL_DARK_BRAND);
-  assert.match(css, /color-scheme:dark/);
+  assert.match(css, /color-scheme:only dark/);
   assert.match(css, /select option\{background:/);
   assert.match(css, /calendar-picker-indicator/);
-  assert.match(css, /\.sugg\{background:/);
+  assert.match(css, /\.sugg\{background-color:/);
   assert.match(css, /\.err\{color:#ff9b8f/);
   assert.ok(contrastRatio(GSL_DARK_BRAND.colors.paper, "#ff9b8f") >= 4.5);
   assert.equal(brandTokens(GSL_DARK_BRAND).onAccent, "#0b0b0b");
@@ -78,7 +83,7 @@ test("dark CSS covers native controls and errors", () => {
 test("scoped preview CSS has no html rule; QR CSS and chrome", () => {
   const scoped = brandCss(GSL_DARK_BRAND, "#brand-live .bookpage-mock", { scoped: true });
   assert.doesNotMatch(scoped, /html\{/);
-  assert.match(brandQrCss(GSL_DARK_BRAND), /body\.qrpage .qr-btn\.primary\{background:#e8d060;color:#0b0b0b/);
+  assert.match(brandQrCss(GSL_DARK_BRAND), /body\.qrpage .qr-btn\.primary\{background-color:#e8d060;background-image:linear-gradient\(#e8d060,#e8d060\);color:#0b0b0b/);
   assert.deepEqual(brandChrome(GSL_BRAND), { header: "#fbf8f1", background: "#f5f0e6" });
 });
 

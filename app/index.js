@@ -6454,7 +6454,7 @@ import { publicWebsiteUrl } from "./public-website.js";
 import { isListedPlatformAdmin } from "./platform-admin.js";
 import { BOOKING_SLUG_RE, BOOKING_RESERVED, slugBase as slugBaseFromName, slugProblem, normalizeSlug } from "./slug.js";
 import { normalizeThemeHex, themeVars, themeCss } from "./theme.js";
-import { parseBrand, brandCss, brandQrCss, brandChrome, brandRenders, brandJson, brandContrastProblems, deriveBrand, simpleOf, pairOf, FONT_PAIRS, BRAND_FONT_PATH } from "./brand.js";
+import { parseBrand, brandCss, brandQrCss, brandChrome, brandColorScheme, brandRenders, brandJson, brandContrastProblems, deriveBrand, simpleOf, pairOf, FONT_PAIRS, BRAND_FONT_PATH } from "./brand.js";
 import { BRAND_FONT_FILES } from "./fonts/brand-fonts.js";
 import { suggestBrand, SuggestError } from "./brand-suggest.js";
 import { sendPush, vapidConfigured, endpointProblem, subscriptionKeysProblem, rideAlertPayload } from "./push.js";
@@ -6502,8 +6502,8 @@ function assetTag(s) {
 }
 __name(assetTag, "assetTag");
 var BOOK_JS_SRC = "/book.js?v=" + assetTag(bookJs);
-function bookPageHtml(companyName, themeColor, chatOrigin) {
-  const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor });
+function bookPageHtml(companyName, themeColor, chatOrigin, colorScheme) {
+  const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor, colorScheme });
   // Only a page whose company has assisted booking on (and paid) may talk to the chat Worker, and only to that one origin.
   return chatOrigin ? html.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : html;
 }
@@ -6612,7 +6612,7 @@ async function serveBookingAsset(request, env, slug, rest, url) {
     const companyName = company ? publicCompanyName(company) : "";
     const brand = await renderedBrand(env, company);
     const chatOrigin = company && assistedActive(company) ? assistedChatOrigin(env) : "";
-    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
+    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin, brandColorScheme(brand)), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
   }
   if (rest === "/theme.css") {
     const company = await publicBookingCompany(env, slug);

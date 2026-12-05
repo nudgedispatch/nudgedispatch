@@ -70,14 +70,18 @@ test("brand_json themes only its own company's booking page", { timeout: 180000 
     assert.match(css.headers.get("content-type") || "", /text\/css/);
     assert.match(css.text, /--bg:#f5f0e6/);
     assert.match(css.text, /Cormorant Garamond/);
+    assert.match(css.text, /color-scheme:only light/);
+    assert.match(css.text, /background-image:linear-gradient\(#a8842f,#a8842f\)/);
 
     const page = await call(worker, `/book/${branded}/`);
     assert.match(page.text, /<meta name="theme-color" content="#fbf8f1">/);
+    assert.match(page.text, /<meta name="color-scheme" content="only light">/);
 
     const other = await call(worker, `/book/${plain}/theme.css`);
     assert.equal(other.text, "");
     const otherPage = await call(worker, `/book/${plain}/`);
     assert.match(otherPage.text, /<meta name="theme-color" content="#0b0b0b">/);
+    assert.match(otherPage.text, /<meta name="color-scheme" content="only dark">/);
 
     const font = await call(worker, "/book-fonts/cormorant-garamond-600.woff2");
     assert.equal(font.status, 200);
