@@ -230,6 +230,10 @@ try {
       const press = async (sel) => (touch ? page.tap(sel) : page.click(sel));
       const snaps = [];
       const snap = async (name) => {
+        // The instant quote arrives asynchronously (debounce + fetch); wait it out so both runs compare the same state.
+        await page.waitForTimeout(900);
+        await page.waitForFunction(() => { const q = document.querySelector("#quote"); return !q || q.dataset.state !== "pending"; }, null, { timeout: 10000 }).catch(() => {});
+        await page.waitForTimeout(300);
         await page.evaluate(SETTLE);
         snaps.push([name, await page.evaluate(FINGERPRINT)]);
         if (painter) {
