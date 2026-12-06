@@ -6430,7 +6430,8 @@ import icon512Maskable from "./icons/icon-512-maskable.png";
 import bookHtml from "./book.html";
 import receiptHtml from "./receipt.html";
 import receiptJs from "./client-receipt.txt";
-import bookJs from "./client-book.txt";
+import bookJsMain from "./client-book.txt";
+import bookCanvasJs from "./client-book-canvas.txt";
 import bookSwJs from "./client-book-sw.txt";
 import assistedBookJs from "./client-assisted.txt";
 import assistedBookCss from "./assisted-book.css";
@@ -6468,6 +6469,9 @@ import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS
 import { flightProvider, fetchFlightSnapshot, flightAlerts, flightRules, normalizeFlight, shouldWatch } from "./flight-alerts.js";
 var CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cloudflare.com; style-src 'self' https://challenges.cloudflare.com; script-src 'self' https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://checkout.stripe.com";
+// The booking script is the page script plus the canvas painter that keeps filled buttons and chips
+// from being recolored by Samsung Internet "dark sites" (see client-book-canvas.txt).
+const bookJs = bookJsMain + "\n;\n" + bookCanvasJs;
 var FILES = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
@@ -6502,8 +6506,11 @@ function assetTag(s) {
 }
 __name(assetTag, "assetTag");
 var BOOK_JS_SRC = "/book.js?v=" + assetTag(bookJs);
-function bookPageHtml(companyName, themeColor, chatOrigin, colorScheme) {
-  const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor, colorScheme });
+// Booking pages that paint their filled buttons and lines in canvas (Samsung Internet dark sites turns CSS gold brown).
+// Opt-in per tenant slug; every other tenant's page is byte-for-byte what it was (no meta, so the painter is inert).
+const CANVAS_FILL_SLUGS = new Set(["tgs"]);
+function bookPageHtml(companyName, themeColor, chatOrigin, colorScheme, slug) {
+  const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor, colorScheme, canvasFills: CANVAS_FILL_SLUGS.has(slug) });
   // Only a page whose company has assisted booking on (and paid) may talk to the chat Worker, and only to that one origin.
   return chatOrigin ? html.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : html;
 }
@@ -6612,7 +6619,7 @@ async function serveBookingAsset(request, env, slug, rest, url) {
     const companyName = company ? publicCompanyName(company) : "";
     const brand = await renderedBrand(env, company);
     const chatOrigin = company && assistedActive(company) ? assistedChatOrigin(env) : "";
-    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin, brandColorScheme(brand)), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
+    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin, brandColorScheme(brand), slug), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
   }
   if (rest === "/theme.css") {
     const company = await publicBookingCompany(env, slug);

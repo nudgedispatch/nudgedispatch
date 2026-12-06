@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Required before any booking deploy: phone (390px) and desktop (1024px) client journeys on a local
-# Worker with a throwaway database. Starts from a quote/website link with the airport prefilled,
+# Required before any booking deploy: phone (390px) and desktop (1024px) client journeys (plus the tgs canvas-fill
+# checks in canvas-fills.mjs) on a local Worker with a throwaway database. Starts from a quote/website link with the airport prefilled,
 # switches the airport connection both ways, and goes through review. Never submits a booking.
 # On success writes .predeploy/PREDEPLOY_E2E with the commit it ran on.
 set -euo pipefail
@@ -15,4 +15,5 @@ if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
 fi
 node scripts/e2e/assisted-journeys.mjs
 node scripts/e2e/booking-journeys.mjs
+node scripts/e2e/canvas-fills.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"

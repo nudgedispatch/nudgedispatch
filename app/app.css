@@ -579,3 +579,14 @@ body.bookpage .brand small { color: var(--book-theme-muted, var(--muted)); }
 .arch-tabs .chip.on { border-color: var(--teal); color: var(--teal); background: transparent; }
 .archived-note .btn { margin-top: 10px; }
 #delclient { margin-top: 18px; }
+
+/* Booking page: canvas-painted fills (client-book-canvas.txt). Samsung Internet "dark sites" repaints CSS
+   colors but not canvas pixels, so each filled button/chip draws its own fill and label into a canvas behind
+   its content. The CSS fill stays underneath as the fallback. The real text stays in the DOM, transparent. */
+body.bookpage canvas.gcv { position: absolute; z-index: -1; margin: 0; padding: 0; border: 0; pointer-events: none; border-radius: inherit; }
+body.bookpage .gcv-on { isolation: isolate; -webkit-text-fill-color: transparent; }
+body.bookpage .gcv-lines { isolation: isolate; }
+@media print, (forced-colors: active) {
+  body.bookpage canvas.gcv { display: none !important; }
+  body.bookpage .gcv-on { -webkit-text-fill-color: currentColor; }
+}

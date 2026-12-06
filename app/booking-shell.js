@@ -18,7 +18,7 @@ export function bookingShortName(name) {
   return text.slice(0, 12).trim();
 }
 
-export function applyBookingPageHtml(template, { jsSrc, companyName, themeColor, colorScheme } = {}) {
+export function applyBookingPageHtml(template, { jsSrc, companyName, themeColor, colorScheme, canvasFills } = {}) {
   let html = String(template);
   if (jsSrc) html = html.replace('src="/book.js"', 'src="' + jsSrc + '"');
   const theme = String(themeColor || "").trim();
@@ -30,6 +30,10 @@ export function applyBookingPageHtml(template, { jsSrc, companyName, themeColor,
     '<meta name="color-scheme" content="only dark">',
     '<meta name="color-scheme" content="' + scheme + '">',
   );
+  // Opt-in for client-book-canvas.txt (Samsung dark-sites gold). Without this meta the script does nothing.
+  if (canvasFills) {
+    html = html.replace('<meta name="apple-mobile-web-app-capable"', '<meta name="nudge-canvas-fills" content="1">\n<meta name="apple-mobile-web-app-capable"');
+  }
   const name = String(companyName || "").trim();
   if (!name) return html;
   const title = escapeHtml(name);
