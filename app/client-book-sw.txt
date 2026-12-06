@@ -1,4 +1,4 @@
-const CACHE = "nudge-book-shell-v8";
+const CACHE = "nudge-book-shell-v9";
 
 function scopePath() {
   const path = new URL(self.registration.scope).pathname;
