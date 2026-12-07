@@ -2042,16 +2042,18 @@ async function pickDriver(env, user, clientId, dates, { fallback = false, exclud
   const preferred = await clientPreferredDriver(env, user.companyId, clientId);
   if (!preferred) return none;
   const onRoster = await activeDriver(env, user.companyId, preferred);
-  const bookedOn = onRoster ? await driverBookedOn(env, user.companyId, preferred, dates, excludeRideIds) : "";
-  if (onRoster && !bookedOn) return { driverId: preferred, autoAssigned: true, fellBack: false, warning: "" };
+  const docsBlock = onRoster ? await driverAssignBlock(env, user.companyId, preferred) : "";
+  const bookedOn = onRoster && !docsBlock ? await driverBookedOn(env, user.companyId, preferred, dates, excludeRideIds) : "";
+  if (onRoster && !docsBlock && !bookedOn) return { driverId: preferred, autoAssigned: true, fellBack: false, warning: "" };
   const name = await driverFirstName(env, user.companyId, preferred);
-  const why = onRoster ? "is already booked on " + bookedOn : "is no longer on the roster";
+  const why = !onRoster ? "is no longer on the roster" : docsBlock ? "does not have approved documents yet" : "is already booked on " + bookedOn;
   if (fallback) {
     const rows = await env.DB.prepare(
       `${DRIVER_ROWS} AND m.role = 'driver' ORDER BY COALESCE(NULLIF(d.name, ''), u.email) COLLATE NOCASE`
     ).bind(user.companyId).all();
     for (const row of rows.results || []) {
       if (row.id === preferred) continue;
+      if (await driverAssignBlock(env, user.companyId, row.id)) continue;
       if (await driverBookedOn(env, user.companyId, row.id, dates, excludeRideIds)) continue;
       return { driverId: row.id, autoAssigned: true, fellBack: true, warning: name + " " + why + ", so this ride went to " + firstNameOf(row.driver_name || "") + " instead. Change the driver if you prefer." };
     }
@@ -2093,12 +2095,15 @@ async function decideBooking(request, env, id, decision) {
     if (user.accountKind === "fleet") {
       if (body.driverUserId !== void 0) {
         // The dispatcher's choice on the approve form wins. "" or null means leave it unassigned.
-        const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36));
+        const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36), { gate: true });
         if (chosen.error) return chosen.error;
         driverId = chosen.driverId;
       } else if (!existing.driver_user_id) {
         pick = await pickDriver(env, user, existing.client_id, splitOnApprove ? [existing.pickup_date, existing.return_date] : [existing.pickup_date], { fallback: false, excludeRideIds: [existing.id] });
         driverId = pick.driverId;
+      } else {
+        const blocked = await driverAssignBlock(env, user.companyId, existing.driver_user_id);
+        if (blocked) return fail(409, blocked);
       }
     }
     if (splitOnApprove) {
@@ -2923,6 +2928,7 @@ async function completeSignup(request, env) {
   }
 }
 __name(completeSignup, "completeSignup");
+const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -2954,6 +2960,28 @@ async function handleApi(request, env) {
     if (path === "/api/admin/trials" && method === "GET") return adminTrials(request, env);
     const adminTrial = /^\/api\/admin\/companies\/([0-9a-f-]{36})\/trial$/.exec(path);
     if (adminTrial && method === "POST") return adminTrialChange(request, env, adminTrial[1]);
+    // Driver documents and trip reports (migration 0023). See app/driver-docs-api.js.
+    if (path === "/api/platform/driver-docs" && method === "GET") return platformDocs(request, env, DOCS_DEPS);
+    if (path === "/api/platform/driver-docs/audit" && method === "GET") return platformDocAudit(request, env, DOCS_DEPS);
+    const platformDocsCompany = /^\/api\/platform\/driver-docs\/company\/([0-9a-f-]{36})$/.exec(path);
+    if (platformDocsCompany && method === "GET") return platformCompanyDocs(request, env, DOCS_DEPS, platformDocsCompany[1]);
+    const platformDocsFile = /^\/api\/platform\/driver-docs\/file\/([0-9a-f-]{36})$/.exec(path);
+    if (platformDocsFile && method === "GET") return platformDocFile(request, env, DOCS_DEPS, platformDocsFile[1]);
+    const platformTrip = /^\/api\/platform\/rides\/([0-9a-f-]{36})\/trip-log$/.exec(path);
+    if (platformTrip && method === "GET") return platformTripLog(request, env, DOCS_DEPS, platformTrip[1]);
+    if (path === "/api/driver-docs/me" && method === "GET") return myDocs(request, env, DOCS_DEPS);
+    const myDocUpload = /^\/api\/driver-docs\/me\/([a-z_]{1,20})$/.exec(path);
+    if (myDocUpload && method === "PUT") return uploadMyDoc(request, env, DOCS_DEPS, myDocUpload[1]);
+    const docFileMatch = /^\/api\/driver-docs\/file\/([0-9a-f-]{36})$/.exec(path);
+    if (docFileMatch && method === "GET") return docFile(request, env, DOCS_DEPS, docFileMatch[1]);
+    if (path === "/api/driver-docs" && method === "GET") return ownerDocs(request, env, DOCS_DEPS);
+    if (path === "/api/driver-docs/badge" && method === "GET") return ownerDocsBadge(request, env, DOCS_DEPS);
+    if (path === "/api/driver-docs/settings" && method === "PUT") return setDocsRequired(request, env, DOCS_DEPS);
+    const docReview = /^\/api\/driver-docs\/([0-9a-f-]{36})\/(approve|reject)$/.exec(path);
+    if (docReview && method === "POST") return reviewDoc(request, env, DOCS_DEPS, docReview[1], docReview[2]);
+    const tripLog = /^\/api\/rides\/([0-9a-f-]{36})\/trip-log$/.exec(path);
+    if (tripLog && method === "GET") return getTripLog(request, env, DOCS_DEPS, tripLog[1]);
+    if (tripLog && method === "POST") return postTripLog(request, env, DOCS_DEPS, tripLog[1]);
     if (path === "/api/platform/accounts" && method === "GET") return platformAccounts(request, env);
     if (path === "/api/platform/invites" && method === "POST") return platformInvite(request, env);
     if (path === "/api/platform/resets" && method === "POST") return platformReset(request, env);
@@ -4570,7 +4598,7 @@ async function createRide(request, env) {
   let pick = null;
   if (user.accountKind === "fleet") {
     if (body.driverUserId !== void 0) {
-      const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36));
+      const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36), { gate: true });
       if (chosen.error) return chosen.error;
       driverId = chosen.driverId;
     } else {
@@ -4732,11 +4760,16 @@ async function upcomingSchedules(request, env) {
   return json({ ok: true, today, count: items.length, occurrences: items });
 }
 __name(upcomingSchedules, "upcomingSchedules");
-async function scheduleDriverFor(env, user, driverId) {
+async function scheduleDriverFor(env, user, driverId, opts = {}) {
   if (user.accountKind !== "fleet") return { driverId: null };
   if (!driverId) return { driverId: null };
   const member = await activeDriver(env, user.companyId, driverId);
   if (!member) return { error: fail(404, "That driver is not in this company.") };
+  // opts.gate: this call assigns a ride, so the driver-documents gate applies (no-op while the company switch is off).
+  if (opts.gate) {
+    const blocked = await driverAssignBlock(env, user.companyId, driverId);
+    if (blocked) return { error: fail(409, blocked) };
+  }
   return { driverId };
 }
 __name(scheduleDriverFor, "scheduleDriverFor");
@@ -4869,10 +4902,12 @@ async function confirmOccurrence(request, env, id, occursOn) {
   let driverId = null;
   if (user.accountKind === "individual") driverId = user.userId;
   else if (body.driverUserId !== void 0) {
-    const driver = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36));
+    const driver = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36), { gate: true });
     if (driver.error) return driver.error;
     driverId = driver.driverId;
   } else if (s.driver_user_id && await activeDriver(env, user.companyId, s.driver_user_id)) {
+    const blocked = await driverAssignBlock(env, user.companyId, s.driver_user_id);
+    if (blocked) return fail(409, blocked);
     driverId = s.driver_user_id;
   }
   let pick = null;
@@ -4970,6 +5005,11 @@ async function updateRide(request, env, id) {
   if (!parsed.fields) return fail(400, parsed.error);
   const client = await ownedClient(env, user.companyId, parsed.fields.client_id);
   if (!client) return fail(404, "Client not found.");
+  if (body.driverUserId !== void 0 && body.driverUserId !== existing.driver_user_id && body.driverUserId && user.accountKind === "fleet") {
+    // Driver-documents gate, checked before anything on the ride is written.
+    const blocked = await driverAssignBlock(env, user.companyId, str(body.driverUserId, 36));
+    if (blocked) return fail(409, blocked);
+  }
   const now = Date.now();
   const f = parsed.fields;
   await env.DB.prepare(
@@ -5081,6 +5121,9 @@ async function applyProgress(env, user, existing, step, from, undo) {
     if (raced && !undo && raced.progress === step) return json({ ok: true, ride: rideJson(raced, user.role) });
     return fail(409, "That step is out of order. Refresh the ride and try the next one.");
   }
+  // Trip report: Picked up logs the pickup (and pre-entered stops), Dropped off logs the drop-off,
+  // undo appends a correction. Never fails the step.
+  await logProgress(env, user, existing, step, undo);
   const row = await ownedRide(env, user, existing.id);
   if (!undo && step === "Arrived" && row) {
     try {
@@ -6466,6 +6509,7 @@ import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";
 import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS_PRICE_MESSAGE } from "./stops.js";
+import { driverAssignBlock, myDocs, uploadMyDoc, docFile, ownerDocs, ownerDocsBadge, reviewDoc, setDocsRequired, platformDocs, platformCompanyDocs, platformDocFile, platformDocAudit, getTripLog, postTripLog, platformTripLog, logProgress } from "./driver-docs-api.js";
 import { flightProvider, fetchFlightSnapshot, flightAlerts, flightRules, normalizeFlight, shouldWatch } from "./flight-alerts.js";
 var CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cloudflare.com; style-src 'self' https://challenges.cloudflare.com; script-src 'self' https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://checkout.stripe.com";
