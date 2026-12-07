@@ -13,6 +13,10 @@ interface D1Database {
 
 export interface NudgeEnv {
   DB: D1Database;
+  /** Private R2 bucket for driver documents (migration 0023). Absent: uploads answer 503. */
+  DOC_BUCKET?: { put(key: string, value: Uint8Array, options?: unknown): Promise<unknown>; get(key: string): Promise<{ body: ReadableStream } | null> };
+  /** Workers AI, used to read document expiry dates. Absent: every upload goes to human review. */
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
   /** Bearer token for the non-UI admin API. Empty means that API stays hidden. */
   ADMIN_TOKEN?: string;
   /** Comma-separated platform admin emails. Unset or empty means nobody is a platform admin. */

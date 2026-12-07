@@ -13,6 +13,18 @@ database_name = "nudge-app-local"
 database_id = "00000000-0000-0000-0000-000000000001"
 migrations_dir = "migrations"
 
+# Driver documents (migration 0023). Private bucket: no public access, no custom domain; the Worker
+# streams files only after a permission check. NOT CREATED YET: creating it needs Jesse's typed OK.
+# Locally (wrangler dev / tests) this is a Miniflare bucket under .wrangler/.
+[[r2_buckets]]
+binding = "DOC_BUCKET"
+bucket_name = "nudge-driver-docs"
+
+# Workers AI reads the expiry date off uploaded documents (@cf/meta/llama-3.2-11b-vision-instruct).
+# Not enabled in production yet (needs Jesse's typed OK). Local tests replace it with a mock.
+[ai]
+binding = "AI"
+
 [vars]
 SMS_MODE = "off"
 BLAND_FROM_NUMBER = ""

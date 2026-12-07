@@ -8,3 +8,4 @@ scripts/seed-local.sql
 .predeploy/
 e2e-artifacts/
 dist-chat/
+.wrangler-test-*.toml
