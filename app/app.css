@@ -604,3 +604,12 @@ body.bookpage .gcv-lines { isolation: isolate; }
 .trip-stop { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .trip-stop .sub { flex-basis: 100%; margin: 0; }
 .trip-add input { font-size: 17px; }
+
+/* Platform admin: compact tappable company rows (#/admin) open the company page (#/admin/company/<id>). */
+.company-row { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 64px; padding: 14px 40px 14px 14px; text-decoration: none; color: var(--text); -webkit-tap-highlight-color: transparent; }
+.company-row:active, .company-row:focus-visible { border-color: var(--teal); }
+.company-row .sub { display: block; margin: 0; }
+.company-row .title { font-size: 18px; font-weight: 700; }
+.company-go { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 28px; color: var(--muted); }
+.admin-back { display: inline-block; padding: 12px 0; min-height: 24px; font-weight: 700; }
+.audit-toggle { min-height: 44px; margin-top: 8px; padding: 10px 14px; font-size: 15px; }
