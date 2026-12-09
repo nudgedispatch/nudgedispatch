@@ -2291,6 +2291,33 @@ function adminTrialText(t) {
   const extra = t.state === "converting" ? " · converting to Solo" : "";
   return kind + " · " + t.ridesUsed + " of " + t.rideLimit + " rides used" + (t.timeLimited ? ", " + (t.daysLeft <= 1 ? "last day" : t.daysLeft + " days left") + " (ends " + t.endsOn + ")" : "") + extra;
 }
+async function copyAdminBookingLink(input, note) {
+  const url = input && input.value;
+  if (!url) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
+    else { input.focus(); input.select(); document.execCommand("copy"); }
+    if (note) { note.style.color = "var(--green)"; note.textContent = "Link copied."; }
+  } catch {
+    input.focus(); input.select();
+    if (note) { note.style.color = ""; note.textContent = "Copy the link from the box above."; }
+  }
+}
+
+function adminBookingLinkHtml(account) {
+  const url = account && account.bookingUrl ? String(account.bookingUrl) : "";
+  if (!url) return `<p class="sub admin-booking">Booking page: No booking link yet</p>`;
+  return `<div class="admin-booking">
+        <p class="sub">Booking page</p>
+        <p><input class="booking-link" data-booking-link readonly value="${esc(url)}" aria-label="Booking link for ${esc(account.name)}"></p>
+        <div class="actions">
+          <a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open booking page</a>
+          <button class="btn ghost" type="button" data-copy-booking>Copy link</button>
+        </div>
+        <p class="err" data-booking-copy aria-live="polite"></p>
+      </div>`;
+}
+
 function adminTrialHtml(c) {
   if (!c) return "";
   const t = c.trial;
@@ -2371,7 +2398,6 @@ async function renderAdmin(gen) {
   setTabs(false);
   setTag();
   shell(`<h1>Accounts</h1>
-    <button class="btn ghost full" id="out" type="button">Sign out</button>
     <p class="note">Company accounts only. Passenger names, rides, and invoices stay in each company.</p>
     <form id="invite" class="card">
       <h2>New owner</h2>
@@ -2389,7 +2415,8 @@ async function renderAdmin(gen) {
     <section class="card"><h2>Driver documents</h2><div id="platform-docs" class="muted">Loading…</div></section>
     <section class="card" id="cancel-feedback"><h2>Cancellation feedback</h2><div id="cancel-feedback-list" class="muted">Loading…</div></section>
     <h2>Audit</h2>
-    <div id="audit" class="muted">Loading…</div>`);
+    <div id="audit" class="muted">Loading…</div>
+    <button class="btn ghost full" id="out" type="button">Sign out</button>`);
   document.querySelector("#out").onclick = () => signOut();
   paintPlatformDocs().catch(() => {});
   api("/api/platform/cancellation-feedback").then((f) => {
@@ -2440,6 +2467,7 @@ async function renderAdmin(gen) {
       <p class="sub">Owner ${esc(account.ownerEmail || "none")}</p>
       <p class="sub">Created ${esc(when(account.createdAt))}</p>
       <p class="sub">Last sign-in ${esc(when(account.lastSignInAt))}</p>
+      ${adminBookingLinkHtml(account)}
       <div class="admin-actions">
         <button class="btn ghost" type="button" data-act="edit">Edit name and plan</button>
         <button class="btn ${account.status === "suspended" ? "" : "danger"}" type="button" data-act="${account.status === "suspended" ? "reactivate" : "suspend"}">${account.status === "suspended" ? "Reactivate" : "Suspend"}</button>
@@ -2503,6 +2531,11 @@ async function renderAdmin(gen) {
     msg.textContent = (box.checked ? "Texting add-on on. " : "Texting add-on off. ") + (result.data.note || "") + " Monthly estimate " + result.data.billing.monthlyEstimate + ".";
   };
   accounts.onclick = (event) => {
+    const copyBtn = event.target.closest("[data-copy-booking]");
+    if (copyBtn) {
+      const wrap = copyBtn.closest(".admin-booking");
+      return copyAdminBookingLink(wrap && wrap.querySelector("[data-booking-link]"), wrap && wrap.querySelector("[data-booking-copy]"));
+    }
     const button = event.target.closest("[data-act]");
     if (!button) return;
     const card = button.closest("[data-company]");
