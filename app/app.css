@@ -613,3 +613,8 @@ body.bookpage .gcv-lines { isolation: isolate; }
 .company-go { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 28px; color: var(--muted); }
 .admin-back { display: inline-block; padding: 12px 0; min-height: 24px; font-weight: 700; }
 .audit-toggle { min-height: 44px; margin-top: 8px; padding: 10px 14px; font-size: 15px; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.badge.free { color: var(--teal-2); }
+.free-admin { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.free-admin h3 { margin: 0 0 6px; }
+.free-warn { color: var(--red); }

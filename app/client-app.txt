@@ -2093,7 +2093,8 @@ async function renderSettings(gen) {
     if (!card || !b.data.ok) return;
     const x = b.data.billing;
     const t = tr && tr.data.ok ? tr.data.trial : null;
-    const trialLine = t && t.auto && t.plan === "trial" && !t.canceledAt
+    const trialLine = t && t.free ? `<p class="sub plan-trial" data-trial="free">Free account · no charge.</p>`
+      : t && t.auto && t.plan === "trial" && !t.canceledAt
       ? `<p class="sub plan-trial" data-trial="open">Free trial: ${esc(t.ridesUsed)} of ${esc(t.rideLimit)} free rides used. After your ${esc(t.rideLimit)}th completed ride, Solo is ${esc(t.priceText)}, charged automatically to your card. No setup fee.</p>`
       : t && t.auto && t.convertedAt ? `<p class="sub plan-trial" data-trial="converted">Solo · ${esc(t.priceText)}. Your free trial ended after ${esc(t.rideLimit)} rides.</p>`
         : t && t.auto && t.canceledAt ? `<p class="sub plan-trial" data-trial="canceled">Free trial canceled. You were not charged.</p>` : "";
@@ -2282,6 +2283,7 @@ function blobToDataUrl(file) {
 
 function adminTrialText(t) {
   if (!t) return "";
+  if (t.free) return "Free account · no charge, no trial limits";
   if (t.state === "active" || t.state === "converted") return t.auto && t.convertedAt ? "Paying customer · converted from the 15-ride trial" : "Paying customer · no trial limits";
   if (t.state === "ended") {
     const why = t.endedReason === "rides" ? t.ridesUsed + " rides completed" : t.endedReason === "days" ? "time limit passed" : t.endedReason === "canceled" ? "canceled by the owner" : "ended by you";
@@ -2321,6 +2323,14 @@ function adminBookingLinkHtml(account) {
 function adminTrialHtml(c) {
   if (!c) return "";
   const t = c.trial;
+  if (t.free) {
+    return `<div class="trial-admin" data-state="free">
+      <h3>Trial status</h3>
+      <p class="trial-line">${esc(adminTrialText(t))}</p>
+      <p class="sub">Booking page: open${c.waitingRequests ? " · " + esc(c.waitingRequests) + " waiting request" + (c.waitingRequests === 1 ? "" : "s") : ""}</p>
+      <p class="sub">Trial limits and the switch to paid are off while this is a free account.</p>
+    </div>`;
+  }
   const paying = t.plan === "active";
   return `<div class="trial-admin" data-state="${esc(t.state)}">
       <h3>Trial status</h3>
@@ -2364,10 +2374,10 @@ function adminBillingHtml(b, workerTestMode = true) {
       <label class="check"><input type="checkbox" data-sms-toggle ${b.smsAddon ? "checked" : ""} ${b.smsCanEnable || b.smsAddon ? "" : "disabled"}> Texting add-on</label>
       ${!b.smsAddon && b.smsEnableNote ? `<p class="sub sms-enable-note"><strong>${esc(b.smsEnableNote)}</strong></p>` : ""}
       <p class="sub">${b.smsAllowed ? esc(b.smsPriceText) + "." : "Texting is for Small fleet and Fleet plans."} ${b.textingReady ? "Texting is connected." : "Texting is not sending yet (provider setup pending)."} Texts sent this month: ${esc(b.textsThisMonth || 0)} of 500 included.</p>
-      <label class="setup-fee-label">Setup fee<select name="setupFee" data-setup-fee>${SETUP_FEE_OPTIONS.map(([v, t]) => `<option value="${v}" ${(b.setupFee || "free") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
-      <p class="sub">Applies to the plan setup fee when the subscription starts and to the texting setup fee when texting is first turned on. Monthly prices are never discounted.</p>
+      ${b.exempt ? `<p class="sub free-billing-note"><strong>Free account:</strong> no subscription and no setup fee.</p>` : `<label class="setup-fee-label">Setup fee<select name="setupFee" data-setup-fee>${SETUP_FEE_OPTIONS.map(([v, t]) => `<option value="${v}" ${(b.setupFee || "free") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+      <p class="sub">Applies to the plan setup fee when the subscription starts and to the texting setup fee when texting is first turned on. Monthly prices are never discounted.</p>`}
       ${b.subscribed ? `<p class="sub pm-admin">Card on file: ${b.paymentMethod ? esc(cardLine(b.paymentMethod)) : "none yet"}</p>` : ""}
-      ${b.subscribed ? "" : `<button class="btn ghost full" type="button" data-act="billing-start">Start ${word} subscription (Stripe ${word} mode)</button>`}
+      ${b.subscribed || b.exempt ? "" : `<button class="btn ghost full" type="button" data-act="billing-start">Start ${word} subscription (Stripe ${word} mode)</button>`}
       <p class="err billing-msg"></p>
     </div>`;
 }
@@ -2410,11 +2420,31 @@ function adminAuditHtml(rows, showAll) {
     : "";
   return lines + toggle;
 }
+function adminFreeBadge(account) {
+  return account && account.billingExempt ? `<span class="badge free">Free account</span>` : "";
+}
+function adminFreeHtml(account) {
+  const b = account.billing || {};
+  const free = !!account.billingExempt;
+  const live = !free && !!b.subscribed && b.billingStatus !== "canceled";
+  const since = free && b.exemptAt ? " since " + esc(etDay(b.exemptAt)) : "";
+  const text = free
+    ? `On${since}. Never charged and never limited: no trial limit, no switch to paid, no billing pause, no subscription or setup fee. Turn it off to go back to the normal rules. A trial that is already past its limit ends again until you add rides or start a subscription.`
+    : `Off. Turn it on for a client you don't charge. It stops the trial limit, the switch to paid, billing pauses, subscriptions and setup fees.`;
+  return `<div class="free-admin" data-free="${free ? "on" : "off"}">
+      <h3>Free account (no charge)</h3>
+      <p class="sub">${text}</p>
+      ${live ? `<p class="sub free-warn"><strong>This company has a live Stripe subscription${b.billingStatus ? " (" + esc(b.billingStatus) + ")" : ""}.</strong> The free switch does not cancel it, so cancel it in Stripe first.</p>` : ""}
+      <button class="btn ${free ? "ghost" : ""} full" type="button" data-act="${free ? "free-off" : "free-on"}"${live ? " disabled" : ""}>${free ? "Turn off Free account" : "Make this a free account"}</button>
+      <p class="err free-msg" aria-live="polite"></p>
+    </div>`;
+}
 function adminPlanLabel(account) {
   return account.billing ? account.billing.planLabel : (account.plan === "fleet" ? "Fleet" : "Solo");
 }
 // One short line for the list row: what a glance needs (trial progress or billing trouble).
 function adminRowSummary(account, c) {
+  if (account.billingExempt) return "Free account · no charge";
   const b = account.billing;
   const t = c && c.trial;
   if (b && b.access && b.access.state === "locked") return "Locked: " + (b.access.reason === "payment" ? "payment failed" : "canceled");
@@ -2432,7 +2462,7 @@ function adminRowSummary(account, c) {
 function adminCompanyRowHtml(account, c) {
   const summary = adminRowSummary(account, c);
   return `<a class="card company-row" href="#/admin/company/${esc(account.id)}" data-company-row="${esc(account.id)}">
-      <span class="row"><span class="title">${esc(account.name)}</span><span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></span>
+      <span class="row"><span class="title">${esc(account.name)}</span><span class="badges">${adminFreeBadge(account)}<span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></span></span>
       <span class="sub">${esc(adminPlanLabel(account))} · ${esc(account.driverCount)} driver${account.driverCount === 1 ? "" : "s"}</span>${summary ? `
       <span class="sub">${esc(summary)}</span>` : ""}
       <span class="company-go" aria-hidden="true">\u203a</span>
@@ -2441,7 +2471,7 @@ function adminCompanyRowHtml(account, c) {
 // The full company card: everything an admin can do for one company. Shown on #/admin/company/<id>.
 function adminCompanyCardHtml(account, t, stripeTestMode) {
   return `<article class="card" data-company="${esc(account.id)}" data-owner="${esc(account.ownerEmail || "")}" data-plan="${esc(account.billing ? account.billing.plan : account.plan)}">
-      <div class="row"><span class="title">${esc(account.name)}</span><span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></div>
+      <div class="row"><span class="title">${esc(account.name)}</span><span class="badges">${adminFreeBadge(account)}<span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></span></div>
       <p class="sub">${esc(adminPlanLabel(account))} · ${esc(account.driverCount)} drivers</p>
       <p class="sub">Owner ${esc(account.ownerEmail || "none")}</p>
       <p class="sub">Created ${esc(when(account.createdAt))}</p>
@@ -2454,6 +2484,7 @@ function adminCompanyCardHtml(account, t, stripeTestMode) {
         <a class="btn ghost" href="#/admin/brand/${esc(account.id)}">Booking page brand</a>
       </div>
       <div class="once" aria-live="polite"></div>
+      ${adminFreeHtml(account)}
       ${adminTrialHtml(t)}
       ${adminBillingHtml(account.billing, stripeTestMode)}
     </article>`;
@@ -2570,6 +2601,19 @@ async function adminCardAction(button, card) {
     const word = testInvoice ? "Test" : "Live";
     msg.style.color = "var(--green)";
     msg.innerHTML = word + " subscription " + esc(result.data.subscriptionId) + " (" + esc(result.data.status) + ")." + (result.data.invoiceUrl ? ` First invoice (${testInvoice ? "test" : "live"}): <a href="${esc(result.data.invoiceUrl)}" target="_blank" rel="noopener">open</a>` : "");
+    return;
+  }
+  if (button.dataset.act === "free-on" || button.dataset.act === "free-off") {
+    const on = button.dataset.act === "free-on";
+    const msg = card.querySelector(".free-msg");
+    const who = card.querySelector(".title").textContent;
+    const ask = on
+      ? "Make " + who + " a free account? They will never be charged or limited: no trial limit, no switch to paid, no billing pause. A live Stripe subscription is not touched."
+      : "Turn off Free account for " + who + "? Normal rules resume from where they are now. A trial already past its limit will end and pause new bookings until you add rides or start a subscription.";
+    if (!confirm(ask)) return;
+    const result = await api("/api/platform/companies/" + id + "/billing-exempt", { method: "POST", body: { exempt: on } });
+    if (!result.data.ok) { setMsg(msg, result.data.error || "Could not change the free account switch.", false); return; }
+    route();
     return;
   }
   if (button.dataset.act.startsWith("trial-")) {
@@ -3423,7 +3467,8 @@ async function renderProfile(gen) {
   if (!settings.data.ok) { box.innerHTML = `<p class="err">${esc(settings.data.error || "Could not load your account.")}</p>`; return; }
   const s = settings.data.settings;
   const t = trial.data.ok ? trial.data.trial : null;
-  const planLine = !t ? "" : t.auto && t.plan === "trial" && !t.canceledAt
+  const planLine = !t ? "" : t.free ? "Free account · no charge"
+    : t.auto && t.plan === "trial" && !t.canceledAt
     ? `Solo free trial · ${esc(t.ridesUsed)} of ${esc(t.rideLimit)} free rides used. Then ${esc(t.priceText)}, charged automatically to your card.`
     : t.auto && t.convertedAt ? `Solo · ${esc(t.priceText)}` : "";
   box.innerHTML = `<section class="card" id="profile-account">

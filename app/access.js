@@ -1,5 +1,6 @@
 // Nudge Dispatch billing access (DRAFT, Nov 10, 2026). Pure functions, testable with a fixed clock.
 // Rules (Jesse, Nov 10, 2026):
+//  - Free account (billing_exempt = 1): billing never locks, whatever is on file.
 //  - No Stripe subscription on the company (trial / beta / manual companies): billing never locks; trial rules apply as before.
 //  - active / trialing: full access.
 //  - past_due: full access for 7 days from the FIRST failed payment, with an owner banner; then locked.
@@ -22,6 +23,8 @@ function num(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 
 //   "ending" canceled, still inside the paid period (until = paid-through)
 //   "locked" access paused (reason "payment" or "canceled")
 export function billingAccess(company, now = Date.now()) {
+  // Free account (platform admin switch): billing never applies, even if an old canceled subscription is on file.
+  if (company && Number(company.billing_exempt) === 1) return { state: "none", locked: false, until: null, reason: "" };
   if (!company || !company.stripe_subscription_id) return { state: "none", locked: false, until: null, reason: "" };
   const status = company.billing_status || "";
   if (status === "past_due") {
