@@ -1857,7 +1857,7 @@ async function renderBrandSettings(gen, companyId) {
   const admin = !!companyId;
   const apiPath = admin ? "/api/platform/companies/" + encodeURIComponent(companyId) + "/brand" : "/api/brand";
   setTabs(!admin);
-  shell(`<p class="muted"><a href="${admin ? "#/admin" : "#/settings"}">${admin ? "Admin" : "More"}</a></p><h1>Booking page brand</h1><div id="brandbox" class="muted">Loading\u2026</div>`);
+  shell(`<p class="muted"><a href="${admin ? "#/admin/company/" + esc(companyId) : "#/settings"}">${admin ? "\u2190 Company" : "More"}</a></p><h1>Booking page brand</h1><div id="brandbox" class="muted">Loading\u2026</div>`);
   const loaded = await api(apiPath);
   if (gen !== renderGen) return;
   const box = document.querySelector("#brandbox");
@@ -2394,6 +2394,72 @@ async function busy(button, work) {
 }
 const SOMETHING_WRONG = (e) => "Something went wrong (" + ((e && e.message) || "unknown error") + "). Nothing was changed.";
 
+/* admin-company-start */
+// Audit list: newest 5 by default, with a client-side Show all / Show less toggle (API and logging unchanged).
+const ADMIN_AUDIT_PREVIEW = 5;
+function adminAuditHtml(rows, showAll) {
+  if (!rows || !rows.length) return `<p class="sub">No admin actions yet.</p>`;
+  const shown = showAll ? rows : rows.slice(0, ADMIN_AUDIT_PREVIEW);
+  const lines = shown.map((row) => {
+    let detail = "";
+    try { detail = Object.entries(JSON.parse(row.detail || "{}")).map(([key, value]) => `${key} ${value}`).join(" · "); } catch { detail = ""; }
+    return `<p class="sub">${esc(when(row.createdAt))} · ${esc(row.action)} · ${esc(detail)}</p>`;
+  }).join("");
+  const toggle = rows.length > ADMIN_AUDIT_PREVIEW
+    ? `<button class="btn ghost audit-toggle" type="button" data-audit-toggle aria-expanded="${showAll ? "true" : "false"}">${showAll ? "Show less" : "Show all"}</button>`
+    : "";
+  return lines + toggle;
+}
+function adminPlanLabel(account) {
+  return account.billing ? account.billing.planLabel : (account.plan === "fleet" ? "Fleet" : "Solo");
+}
+// One short line for the list row: what a glance needs (trial progress or billing trouble).
+function adminRowSummary(account, c) {
+  const b = account.billing;
+  const t = c && c.trial;
+  if (b && b.access && b.access.state === "locked") return "Locked: " + (b.access.reason === "payment" ? "payment failed" : "canceled");
+  if (b && b.subscribed && b.billingStatus === "past_due") return "Payment failed (past due)";
+  if (b && b.subscribed && b.billingStatus === "canceled") return "Subscription canceled";
+  if (b && b.subscribed && b.billingStatus === "incomplete") return "First invoice not paid yet";
+  if (t) {
+    if (t.state === "active" || t.state === "converted") return "Paying customer";
+    if (t.state === "converting") return "Converting to Solo";
+    if (t.state === "ended") return "Trial ended · " + t.ridesUsed + " of " + t.rideLimit + " rides";
+    return "Free trial · " + t.ridesUsed + " of " + t.rideLimit + " rides" + (t.timeLimited ? ", " + (t.daysLeft <= 1 ? "last day" : t.daysLeft + " days left") : "");
+  }
+  return b && b.subscribed ? "Paying customer" : "";
+}
+function adminCompanyRowHtml(account, c) {
+  const summary = adminRowSummary(account, c);
+  return `<a class="card company-row" href="#/admin/company/${esc(account.id)}" data-company-row="${esc(account.id)}">
+      <span class="row"><span class="title">${esc(account.name)}</span><span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></span>
+      <span class="sub">${esc(adminPlanLabel(account))} · ${esc(account.driverCount)} driver${account.driverCount === 1 ? "" : "s"}</span>${summary ? `
+      <span class="sub">${esc(summary)}</span>` : ""}
+      <span class="company-go" aria-hidden="true">\u203a</span>
+    </a>`;
+}
+// The full company card: everything an admin can do for one company. Shown on #/admin/company/<id>.
+function adminCompanyCardHtml(account, t, stripeTestMode) {
+  return `<article class="card" data-company="${esc(account.id)}" data-owner="${esc(account.ownerEmail || "")}" data-plan="${esc(account.billing ? account.billing.plan : account.plan)}">
+      <div class="row"><span class="title">${esc(account.name)}</span><span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></div>
+      <p class="sub">${esc(adminPlanLabel(account))} · ${esc(account.driverCount)} drivers</p>
+      <p class="sub">Owner ${esc(account.ownerEmail || "none")}</p>
+      <p class="sub">Created ${esc(when(account.createdAt))}</p>
+      <p class="sub">Last sign-in ${esc(when(account.lastSignInAt))}</p>
+      ${adminBookingLinkHtml(account)}
+      <div class="admin-actions">
+        <button class="btn ghost" type="button" data-act="edit">Edit name and plan</button>
+        <button class="btn ${account.status === "suspended" ? "" : "danger"}" type="button" data-act="${account.status === "suspended" ? "reactivate" : "suspend"}">${account.status === "suspended" ? "Reactivate" : "Suspend"}</button>
+        <button class="btn ghost" type="button" data-act="reset">Password reset link</button>
+        <a class="btn ghost" href="#/admin/brand/${esc(account.id)}">Booking page brand</a>
+      </div>
+      <div class="once" aria-live="polite"></div>
+      ${adminTrialHtml(t)}
+      ${adminBillingHtml(account.billing, stripeTestMode)}
+    </article>`;
+}
+/* admin-company-end */
+
 async function renderAdmin(gen) {
   setTabs(false);
   setTag();
@@ -2461,29 +2527,16 @@ async function renderAdmin(gen) {
     accounts.textContent = listed.data.error || "Could not load accounts.";
     return;
   }
-  accounts.innerHTML = listed.data.accounts.length ? listed.data.accounts.map((account) => `<article class="card" data-company="${esc(account.id)}" data-owner="${esc(account.ownerEmail || "")}" data-plan="${esc(account.billing ? account.billing.plan : account.plan)}">
-      <div class="row"><span class="title">${esc(account.name)}</span><span class="badge ${account.status === "suspended" ? "cancelled" : "completed"}">${esc(account.status)}</span></div>
-      <p class="sub">${esc(account.billing ? account.billing.planLabel : (account.plan === "fleet" ? "Fleet" : "Solo"))} · ${esc(account.driverCount)} drivers</p>
-      <p class="sub">Owner ${esc(account.ownerEmail || "none")}</p>
-      <p class="sub">Created ${esc(when(account.createdAt))}</p>
-      <p class="sub">Last sign-in ${esc(when(account.lastSignInAt))}</p>
-      ${adminBookingLinkHtml(account)}
-      <div class="admin-actions">
-        <button class="btn ghost" type="button" data-act="edit">Edit name and plan</button>
-        <button class="btn ${account.status === "suspended" ? "" : "danger"}" type="button" data-act="${account.status === "suspended" ? "reactivate" : "suspend"}">${account.status === "suspended" ? "Reactivate" : "Suspend"}</button>
-        <button class="btn ghost" type="button" data-act="reset">Password reset link</button>
-        <a class="btn ghost" href="#/admin/brand/${esc(account.id)}">Booking page brand</a>
-      </div>
-      <div class="once" aria-live="polite"></div>
-      ${adminTrialHtml(trialById[account.id])}
-      ${adminBillingHtml(account.billing, listed.data.stripeTestMode)}
-    </article>`).join("") : `<p>No customer accounts yet.</p>`;
+  accounts.innerHTML = listed.data.accounts.length ? listed.data.accounts.map((account) => adminCompanyRowHtml(account, trialById[account.id])).join("") : `<p>No customer accounts yet.</p>`;
   if (trials.data.ok) accounts.insertAdjacentHTML("afterbegin", `<p class="sub" id="trial-count">Free trials: ${esc(trials.data.trials.onTrial)} on a ${esc(trials.data.trials.rideLimit)}-ride trial now.</p>`);
-  auditBox.innerHTML = audit.data.ok && audit.data.audit.length ? audit.data.audit.map((row) => {
-    let detail = "";
-    try { detail = Object.entries(JSON.parse(row.detail || "{}")).map(([key, value]) => `${key} ${value}`).join(" · "); } catch { detail = ""; }
-    return `<p class="sub">${esc(when(row.createdAt))} · ${esc(row.action)} · ${esc(detail)}</p>`;
-  }).join("") : `<p class="sub">No admin actions yet.</p>`;
+  const auditRows = audit.data.ok ? audit.data.audit : [];
+  let auditAll = false;
+  const paintAudit = () => {
+    auditBox.innerHTML = adminAuditHtml(auditRows, auditAll);
+    const toggle = auditBox.querySelector("[data-audit-toggle]");
+    if (toggle) toggle.onclick = () => { auditAll = !auditAll; paintAudit(); };
+  };
+  paintAudit();
   document.querySelector("#invite").onsubmit = (event) => {
     event.preventDefault();
     const err = document.querySelector("#inv-err");
@@ -2502,7 +2555,94 @@ async function renderAdmin(gen) {
     document.querySelector("#inv-once").innerHTML = `<label>Setup link<input readonly value="${esc(link)}"></label>`;
     } catch (e) { setMsg(err, SOMETHING_WRONG(e), false); } });
   };
-  accounts.onchange = async (event) => {
+}
+
+async function adminCardAction(button, card) {
+  const id = card.dataset.company;
+  const once = card.querySelector(".once");
+  if (button.dataset.act === "billing-start") {
+    const box = card.querySelector(".billing-admin");
+    const msg = box.querySelector(".billing-msg");
+    const setupFee = box.querySelector("[name=setupFee]").value;
+    const result = await api("/api/platform/companies/" + id + "/subscription", { method: "POST", body: { setupFee } });
+    if (!result.data.ok) { setMsg(msg, result.data.error || (result.data.testMode === false ? "Could not start the live subscription." : "Could not start the test subscription."), false); return; }
+    const testInvoice = result.data.testMode !== false;
+    const word = testInvoice ? "Test" : "Live";
+    msg.style.color = "var(--green)";
+    msg.innerHTML = word + " subscription " + esc(result.data.subscriptionId) + " (" + esc(result.data.status) + ")." + (result.data.invoiceUrl ? ` First invoice (${testInvoice ? "test" : "live"}): <a href="${esc(result.data.invoiceUrl)}" target="_blank" rel="noopener">open</a>` : "");
+    return;
+  }
+  if (button.dataset.act.startsWith("trial-")) {
+    const act = button.dataset.act;
+    const box = card.querySelector(".trial-admin");
+    const msg = box.querySelector(".trial-msg");
+    let body = null;
+    if (act === "trial-back") { if (!confirm("Move this account back to the free trial?")) return; body = { moveBack: true }; }
+    else if (act === "trial-end") body = { status: "ended" };
+    else if (act === "trial-extend") {
+      const addRides = box.querySelector("[name=addRides]").value.trim();
+      const daysInput = box.querySelector("[name=addDays]");
+      const addDays = daysInput ? daysInput.value.trim() : "";
+      body = { addRides: addRides ? Number(addRides) : 0, addDays: addDays ? Number(addDays) : 0 };
+    }
+    const result = await api("/api/platform/companies/" + id + "/trial", { method: "POST", body });
+    if (!result.data.ok) { setMsg(msg, result.data.error || "Could not update the trial.", false); return; }
+    route();
+    return;
+  }
+  if (button.dataset.act === "edit") {
+    const name = card.querySelector(".title").textContent;
+    const plan = card.dataset.plan === "fleet" ? "fleet" : card.dataset.plan === "small" ? "small" : "solo";
+    once.innerHTML = `<form class="edit">
+      <label>Name<input name="name" value="${esc(name)}" required></label>
+      <label>Plan<select name="plan"><option value="solo" ${plan === "solo" ? "selected" : ""}>Solo</option><option value="small" ${plan === "small" ? "selected" : ""}>Small fleet</option><option value="fleet" ${plan === "fleet" ? "selected" : ""}>Fleet</option></select></label>
+      <button class="btn full" type="submit">Save</button>
+    </form>`;
+    const editForm = once.querySelector("form");
+    editForm.onsubmit = (submit) => {
+      submit.preventDefault();
+      return busy(editForm.querySelector("[type=submit]"), async () => { try {
+        const saved = await api("/api/platform/companies/" + id, {
+          method: "PATCH",
+          body: { name: editForm.elements.name.value, plan: editForm.elements.plan.value },
+        });
+        if (!saved.data.ok) { adminMsg(once, saved.data.error || "Could not save.", false); return; }
+        route();
+      } catch (e) { adminMsg(once, SOMETHING_WRONG(e), false); } });
+    };
+    editForm.elements.name.focus({ preventScroll: true });
+    once.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
+  if (button.dataset.act === "reset") {
+    const owner = card.dataset.owner || "";
+    once.innerHTML = `<form class="reset">
+      <label>User email<input name="email" type="email" value="${esc(owner)}" required></label>
+      <button class="btn full" type="submit">Create reset link</button>
+    </form>`;
+    const resetForm = once.querySelector("form");
+    resetForm.onsubmit = (submit) => {
+      submit.preventDefault();
+      return busy(resetForm.querySelector("[type=submit]"), async () => { try {
+        const result = await api("/api/platform/resets", { method: "POST", body: { email: resetForm.elements.email.value } });
+        if (!result.data.ok) { adminMsg(once, result.data.error || "Could not create the link.", false); return; }
+        const link = location.origin + "/#/start/" + result.data.inviteToken;
+        once.innerHTML = `<p class="note">Copy this reset link now. It is shown once.</p><label>Reset link<input readonly value="${esc(link)}"></label>`;
+      } catch (e) { adminMsg(once, SOMETHING_WRONG(e), false); } });
+    };
+    if (!owner) adminMsg(once, "This company has no owner yet. Enter the user's email.", false);
+    resetForm.elements.email.focus({ preventScroll: true });
+    once.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
+  const path = button.dataset.act === "suspend" ? "suspend" : "reactivate";
+  const result = await api("/api/platform/companies/" + id + "/" + path, { method: "POST", body: {} });
+  if (!result.data.ok) { once.innerHTML = ""; adminMsg(once, result.data.error || "Could not update the company.", false); return; }
+  route();
+}
+
+function bindAdminCompanyHandlers(root) {
+  root.onchange = async (event) => {
     const fee = event.target.closest("[data-setup-fee]");
     if (fee) {
       const card = fee.closest("[data-company]");
@@ -2530,7 +2670,7 @@ async function renderAdmin(gen) {
     msg.style.color = "var(--green)";
     msg.textContent = (box.checked ? "Texting add-on on. " : "Texting add-on off. ") + (result.data.note || "") + " Monthly estimate " + result.data.billing.monthlyEstimate + ".";
   };
-  accounts.onclick = (event) => {
+  root.onclick = (event) => {
     const copyBtn = event.target.closest("[data-copy-booking]");
     if (copyBtn) {
       const wrap = copyBtn.closest(".admin-booking");
@@ -2545,89 +2685,29 @@ async function renderAdmin(gen) {
       catch (e) { adminMsg(card.querySelector(".once"), SOMETHING_WRONG(e), false); }
     });
   };
-  const adminCardAction = async (button, card) => {
-    const id = card.dataset.company;
-    const once = card.querySelector(".once");
-    if (button.dataset.act === "billing-start") {
-      const box = card.querySelector(".billing-admin");
-      const msg = box.querySelector(".billing-msg");
-      const setupFee = box.querySelector("[name=setupFee]").value;
-      const result = await api("/api/platform/companies/" + id + "/subscription", { method: "POST", body: { setupFee } });
-      if (!result.data.ok) { setMsg(msg, result.data.error || (result.data.testMode === false ? "Could not start the live subscription." : "Could not start the test subscription."), false); return; }
-      const testInvoice = result.data.testMode !== false;
-      const word = testInvoice ? "Test" : "Live";
-      msg.style.color = "var(--green)";
-      msg.innerHTML = word + " subscription " + esc(result.data.subscriptionId) + " (" + esc(result.data.status) + ")." + (result.data.invoiceUrl ? ` First invoice (${testInvoice ? "test" : "live"}): <a href="${esc(result.data.invoiceUrl)}" target="_blank" rel="noopener">open</a>` : "");
-      return;
-    }
-    if (button.dataset.act.startsWith("trial-")) {
-      const act = button.dataset.act;
-      const box = card.querySelector(".trial-admin");
-      const msg = box.querySelector(".trial-msg");
-      let body = null;
-      if (act === "trial-back") { if (!confirm("Move this account back to the free trial?")) return; body = { moveBack: true }; }
-      else if (act === "trial-end") body = { status: "ended" };
-      else if (act === "trial-extend") {
-        const addRides = box.querySelector("[name=addRides]").value.trim();
-        const daysInput = box.querySelector("[name=addDays]");
-        const addDays = daysInput ? daysInput.value.trim() : "";
-        body = { addRides: addRides ? Number(addRides) : 0, addDays: addDays ? Number(addDays) : 0 };
-      }
-      const result = await api("/api/platform/companies/" + id + "/trial", { method: "POST", body });
-      if (!result.data.ok) { setMsg(msg, result.data.error || "Could not update the trial.", false); return; }
-      route();
-      return;
-    }
-    if (button.dataset.act === "edit") {
-      const name = card.querySelector(".title").textContent;
-      const plan = card.dataset.plan === "fleet" ? "fleet" : card.dataset.plan === "small" ? "small" : "solo";
-      once.innerHTML = `<form class="edit">
-        <label>Name<input name="name" value="${esc(name)}" required></label>
-        <label>Plan<select name="plan"><option value="solo" ${plan === "solo" ? "selected" : ""}>Solo</option><option value="small" ${plan === "small" ? "selected" : ""}>Small fleet</option><option value="fleet" ${plan === "fleet" ? "selected" : ""}>Fleet</option></select></label>
-        <button class="btn full" type="submit">Save</button>
-      </form>`;
-      const editForm = once.querySelector("form");
-      editForm.onsubmit = (submit) => {
-        submit.preventDefault();
-        return busy(editForm.querySelector("[type=submit]"), async () => { try {
-          const saved = await api("/api/platform/companies/" + id, {
-            method: "PATCH",
-            body: { name: editForm.elements.name.value, plan: editForm.elements.plan.value },
-          });
-          if (!saved.data.ok) { adminMsg(once, saved.data.error || "Could not save.", false); return; }
-          route();
-        } catch (e) { adminMsg(once, SOMETHING_WRONG(e), false); } });
-      };
-      editForm.elements.name.focus({ preventScroll: true });
-      once.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      return;
-    }
-    if (button.dataset.act === "reset") {
-      const owner = card.dataset.owner || "";
-      once.innerHTML = `<form class="reset">
-        <label>User email<input name="email" type="email" value="${esc(owner)}" required></label>
-        <button class="btn full" type="submit">Create reset link</button>
-      </form>`;
-      const resetForm = once.querySelector("form");
-      resetForm.onsubmit = (submit) => {
-        submit.preventDefault();
-        return busy(resetForm.querySelector("[type=submit]"), async () => { try {
-          const result = await api("/api/platform/resets", { method: "POST", body: { email: resetForm.elements.email.value } });
-          if (!result.data.ok) { adminMsg(once, result.data.error || "Could not create the link.", false); return; }
-          const link = location.origin + "/#/start/" + result.data.inviteToken;
-          once.innerHTML = `<p class="note">Copy this reset link now. It is shown once.</p><label>Reset link<input readonly value="${esc(link)}"></label>`;
-        } catch (e) { adminMsg(once, SOMETHING_WRONG(e), false); } });
-      };
-      if (!owner) adminMsg(once, "This company has no owner yet. Enter the user's email.", false);
-      resetForm.elements.email.focus({ preventScroll: true });
-      once.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      return;
-    }
-    const path = button.dataset.act === "suspend" ? "suspend" : "reactivate";
-    const result = await api("/api/platform/companies/" + id + "/" + path, { method: "POST", body: {} });
-    if (!result.data.ok) { once.innerHTML = ""; adminMsg(once, result.data.error || "Could not update the company.", false); return; }
-    route();
-  };
+}
+
+// Platform admin: one company on its own page, #/admin/company/<id>. Same controls the long list used to stack.
+async function renderAdminCompany(gen, companyId) {
+  setTabs(false);
+  setTag();
+  const back = `<p class="muted"><a class="admin-back" href="#/admin">\u2190 Accounts</a></p>`;
+  shell(back + `<div id="company-detail" class="muted">Loading\u2026</div>`);
+  const [listed, trials] = await Promise.all([api("/api/platform/accounts"), api("/api/platform/trials")]);
+  if (gen !== renderGen) return;
+  const box = document.querySelector("#company-detail");
+  if (!box) return;
+  if (!listed.data.ok) { box.textContent = listed.data.error || "Could not load accounts."; return; }
+  const account = listed.data.accounts.find((x) => x.id === companyId);
+  if (!account) {
+    box.className = "";
+    box.innerHTML = `<h1>Company not found</h1><p class="sub">This company may have been removed, or the link is wrong.</p><a class="btn full" href="#/admin">Back to Accounts</a>`;
+    return;
+  }
+  const trial = trials.data.ok ? trials.data.companies.find((c) => c.id === account.id) : null;
+  box.className = "";
+  box.innerHTML = adminCompanyCardHtml(account, trial, listed.data.stripeTestMode);
+  bindAdminCompanyHandlers(box);
 }
 
 // ---- Rate sheet editor (More > Rates & instant quotes), draft Nov 10, 2026 ----
@@ -4022,6 +4102,7 @@ async function route() {
     }
     const adminParts = routeName().parts;
     if (id === "brand" && /^[0-9a-f-]{36}$/.test(adminParts[2] || "")) return renderBrandSettings(gen, adminParts[2]);
+    if (id === "company") return renderAdminCompany(gen, adminParts[2] || "");
     return renderAdmin(gen);
   }
   if (billingLocked() && name !== "login" && name !== "start" && name !== "welcome") return renderLocked();

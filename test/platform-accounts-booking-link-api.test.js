@@ -106,7 +106,7 @@ test("admin Accounts page: Sign out is the last element and cards show the booki
   assert.ok(signOutAt > shellHtml.indexOf('id="audit"'), "Sign out comes after the Audit section");
   assert.equal(shellHtml.indexOf('id="out"', signOutAt + 1), -1, "only one Sign out button");
   assert.match(shellHtml.slice(signOutAt), /^id="out" type="button">Sign out<\/button>\s*$/, "Sign out is the final element");
-  assert.match(admin, /\$\{adminBookingLinkHtml\(account\)\}/);
+  assert.match(client, /\$\{adminBookingLinkHtml\(account\)\}/, "the booking link is part of each company's card (now on its detail page)");
   assert.match(client, /target="_blank" rel="noopener">Open booking page<\/a>/);
   assert.match(client, /data-copy-booking/);
   assert.match(client, /No booking link yet/);
