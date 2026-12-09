@@ -821,14 +821,37 @@ async function accountProfile(env, userId) {
   return profileFromRow(userId, row, env);
 }
 __name(accountProfile, "accountProfile");
+// Free account switch (migration 0024). Until that column exists every company reads as not exempt and nothing changes.
+var exemptColumnState = { ok: false, checkedAt: 0 };
+async function hasExemptColumn(env) {
+  if (exemptColumnState.ok) return true;
+  const now = Date.now();
+  if (exemptColumnState.checkedAt && now - exemptColumnState.checkedAt < 30000) return false;
+  exemptColumnState.checkedAt = now;
+  try {
+    await env.DB.prepare("SELECT billing_exempt, billing_exempt_at FROM companies LIMIT 1").first();
+    exemptColumnState.ok = true;
+    return true;
+  } catch (error) {
+    if (!String(error && error.message).includes("billing_exempt")) throw error;
+    return false;
+  }
+}
+__name(hasExemptColumn, "hasExemptColumn");
+// ", c.billing_exempt, c.billing_exempt_at" when the column exists, else "". alias "" for unaliased queries.
+async function exemptCols(env, alias = "c.") {
+  return (await hasExemptColumn(env)) ? `, ${alias}billing_exempt, ${alias}billing_exempt_at` : "";
+}
+__name(exemptCols, "exemptCols");
 async function currentUser(request, env) {
   const token = readCookie(request.headers.get("cookie"), "nudge_session");
   if (!token) return null;
   const tokenHash = await sha256Hex(token);
+  const exemptSel = await exemptCols(env);
   const row = await env.DB.prepare(
     `SELECT s.id AS session_id, s.csrf_token, s.expires_at, u.id AS user_id, u.email,
             u.company_id, u.platform_admin, c.name AS company_name, c.kind AS company_kind,
-            c.status AS company_status, m.role AS member_role, d.deleted_at AS driver_deleted_at, c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at
+            c.status AS company_status, m.role AS member_role, d.deleted_at AS driver_deleted_at, c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at${exemptSel}
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      LEFT JOIN companies c ON c.id = u.company_id
@@ -860,7 +883,7 @@ async function currentUser(request, env) {
 __name(currentUser, "currentUser");
 async function companyAccess(env, profile) {
   if (!profile || profile.platformAdmin || !profile.companyId) return billingAccess(null);
-  const row = await env.DB.prepare(`SELECT c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at FROM companies c WHERE c.id = ?`).bind(profile.companyId).first();
+  const row = await env.DB.prepare(`SELECT c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at${await exemptCols(env)} FROM companies c WHERE c.id = ?`).bind(profile.companyId).first();
   return withCustomer(billingAccess(row, Date.now()), row);
 }
 __name(companyAccess, "companyAccess");
@@ -1479,6 +1502,7 @@ async function bookingAllowed(env, request, slug) {
 __name(bookingAllowed, "bookingAllowed");
 async function publicBookingCompany(env, slug) {
   if (typeof slug !== "string" || !BOOKING_SLUG_RE.test(slug)) return null;
+  const exemptExtra = (await hasExemptColumn(env)) ? " c.billing_exempt, c.billing_exempt_at," : "";
   const sql = (extra) => `SELECT c.id, c.status, c.name, c.booking_slug, c.created_at, c.trial_status, c.trial_started_at, c.trial_ride_limit,
             c.trial_days, c.trial_ended_at, c.trial_end_reason, c.stripe_customer_id, c.stripe_subscription_id, c.billing_status, c.billing_past_due_at, c.billing_paid_through, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at,${extra} s.business_name, s.logo_data_url, s.theme_color, s.brand_json, s.website, s.phone AS contact_phone, s.email AS contact_email
      FROM companies c
@@ -1486,11 +1510,11 @@ async function publicBookingCompany(env, slug) {
      WHERE c.booking_slug = ?`;
   let row;
   try {
-    row = await env.DB.prepare(sql(" c.assisted_booking_enabled, c.assisted_booking_grant, c.assisted_booking_paid_through,")).bind(slug).first();
+    row = await env.DB.prepare(sql(exemptExtra + " c.assisted_booking_enabled, c.assisted_booking_grant, c.assisted_booking_paid_through,")).bind(slug).first();
   } catch (error) {
     // Migration 0022 not applied yet: the booking page keeps working, assisted booking just stays off.
     if (!String(error && error.message).includes("assisted_booking")) throw error;
-    row = await env.DB.prepare(sql("")).bind(slug).first();
+    row = await env.DB.prepare(sql(exemptExtra)).bind(slug).first();
   }
   if (!row || row.status !== "active") return null;
   return row;
@@ -1503,7 +1527,11 @@ __name(publicCompanyName, "publicCompanyName");
 
 // ---- Free trial: 15 completed rides, no time expiry (Jesse, Nov 17, 2026) ----
 // Self-serve signups (trial_billing = 'auto') convert to paid Solo automatically at the 15th completed ride.
-var TRIAL_COLS = "c.id, c.created_at, c.trial_status, c.trial_started_at, c.trial_ride_limit, c.trial_days, c.trial_ended_at, c.trial_end_reason, c.trial_billing, c.trial_converted_at, c.trial_canceled_at, c.trial_notice_dismissed_at, c.stripe_subscription_id, c.billing_plan, c.billing_status, c.billing_paid_through";
+var TRIAL_COLS_BASE = "c.id, c.created_at, c.trial_status, c.trial_started_at, c.trial_ride_limit, c.trial_days, c.trial_ended_at, c.trial_end_reason, c.trial_billing, c.trial_converted_at, c.trial_canceled_at, c.trial_notice_dismissed_at, c.stripe_subscription_id, c.billing_plan, c.billing_status, c.billing_paid_through";
+async function trialCols(env) {
+  return TRIAL_COLS_BASE + await exemptCols(env);
+}
+__name(trialCols, "trialCols");
 var TRIAL_CONVERT_RETRY_MS = 5 * 60 * 1000;
 async function completedRides(env, companyId) {
   // A "ride" = status 'completed'. Requests, drafts, declined and cancelled rides never count.
@@ -1512,7 +1540,7 @@ async function completedRides(env, companyId) {
 }
 __name(completedRides, "completedRides");
 async function companyTrial(env, companyId, row) {
-  const company = row && row.trial_billing !== void 0 ? row : await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(companyId).first();
+  const company = row && row.trial_billing !== void 0 ? row : await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(companyId).first();
   if (!company) return null;
   const completed = await completedRides(env, companyId);
   const now = Date.now();
@@ -1524,7 +1552,7 @@ async function companyTrial(env, companyId, row) {
   if (t.needsConversion) {
     const converted = await convertTrial(env, companyId, now);
     if (converted) {
-      const fresh = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(companyId).first();
+      const fresh = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(companyId).first();
       if (fresh) t = trialState(fresh, completed, Date.now());
     }
   }
@@ -1595,10 +1623,10 @@ async function getTrial(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
   if (user.role !== "owner") return json({ ok: true, trial: null, banner: null });
-  const company = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
+  const company = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
   if (!company) return fail(404, "Company not found.");
   const t = await companyTrial(env, user.companyId, company);
-  const fresh = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
+  const fresh = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
   return json({ ok: true, trial: trialJson(t, fresh || company), banner: trialBanner(t), cancelReasons: CANCEL_REASONS });
 }
 __name(getTrial, "getTrial");
@@ -1624,11 +1652,11 @@ async function cancelTrial(request, env) {
   if (body.confirm !== true) return fail(400, "Confirm to cancel the trial.");
   const feedback = cancelFeedback(body);
   if (feedback.error) return fail(400, feedback.error);
-  const company = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
+  const company = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
   if (!company) return fail(404, "Company not found.");
   // Refresh first: a 15th ride may have just converted the trial.
   await companyTrial(env, user.companyId, company);
-  const current = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
+  const current = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(user.companyId).first();
   if (current && canCancelPaid(current)) return cancelPaidSolo(env, user, current, feedback);
   if (!canCancelTrial(current)) return fail(409, "There is nothing to cancel on this account.");
   const now = Date.now();
@@ -3000,6 +3028,8 @@ async function handleApi(request, env) {
     if (platformSms && method === "POST") return platformSmsChange(request, env, platformSms[1]);
     const platformSub = /^\/api\/platform\/companies\/([0-9a-f-]{36})\/subscription$/.exec(path);
     if (platformSub && method === "POST") return platformStartSubscription(request, env, platformSub[1]);
+    const platformExempt = /^\/api\/platform\/companies\/([0-9a-f-]{36})\/billing-exempt$/.exec(path);
+    if (platformExempt && method === "POST") return platformBillingExempt(request, env, platformExempt[1]);
     const platformSetupFee = /^\/api\/platform\/companies\/([0-9a-f-]{36})\/setup-fee$/.exec(path);
     if (platformSetupFee && method === "POST") return platformSetupFeeChange(request, env, platformSetupFee[1]);
     if (path === "/api/platform/billing" && method === "GET") return platformBillingStatus(request, env);
@@ -3189,7 +3219,7 @@ async function adminReset(request, env) {
 __name(adminReset, "adminReset");
 async function adminTrialRow(env, id) {
   return env.DB.prepare(
-    `SELECT ${TRIAL_COLS}, c.name, c.status, c.booking_slug, c.billing_last_paid_at,
+    `SELECT ${await trialCols(env)}, c.name, c.status, c.booking_slug, c.billing_last_paid_at,
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
               WHERE m.company_id = c.id AND m.role = 'owner' ORDER BY m.created_at LIMIT 1) AS owner_email,
             (SELECT COUNT(*) FROM rides r WHERE r.company_id = c.id AND r.status = 'scheduled' AND r.approval IN ('none', 'approved')) AS scheduled,
@@ -3208,6 +3238,7 @@ async function adminTrialView(env, row) {
     bookingSlug: row.booking_slug || "",
     scheduledRides: row.scheduled || 0,
     waitingRequests: row.requested || 0,
+    billingExempt: Number(row.billing_exempt) === 1,
     trial: trialJson(t)
   };
 }
@@ -3356,8 +3387,9 @@ __name(platformUser, "platformUser");
 async function platformAccounts(request, env) {
   const user = await platformUser(request, env, false);
   if (isResponse(user)) return user;
+  const exemptList = (await hasExemptColumn(env)) ? " c.billing_exempt, c.billing_exempt_at," : "";
   const rows = await env.DB.prepare(
-    `SELECT c.id, c.name, c.kind, c.status, c.created_at, c.billing_plan, c.sms_addon_enabled, c.stripe_customer_id, c.stripe_subscription_id, c.stripe_livemode, c.billing_status, c.billing_paid_through, c.billing_last_paid_at, c.billing_past_due_at, c.billing_event_at, c.billing_updated_at, c.setup_fee, c.pm_brand, c.pm_last4, c.pm_exp_month, c.pm_exp_year, c.booking_slug,
+    `SELECT c.id, c.name, c.kind, c.status, c.created_at, c.billing_plan, c.sms_addon_enabled, c.stripe_customer_id, c.stripe_subscription_id, c.stripe_livemode, c.billing_status, c.billing_paid_through, c.billing_last_paid_at, c.billing_past_due_at, c.billing_event_at, c.billing_updated_at, c.setup_fee, c.pm_brand, c.pm_last4, c.pm_exp_month, c.pm_exp_year, c.booking_slug,${exemptList}
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
               WHERE m.company_id = c.id AND m.role = 'owner' ORDER BY m.created_at LIMIT 1) AS owner_email,
             (SELECT COUNT(*) FROM memberships m LEFT JOIN drivers d ON d.user_id = m.user_id AND d.company_id = m.company_id WHERE m.company_id = c.id AND m.role = 'driver' AND d.deleted_at IS NULL) AS driver_count,
@@ -3377,6 +3409,7 @@ async function platformAccounts(request, env) {
     lastSignInAt: row.last_sign_in_at,
     bookingSlug: row.booking_slug || "",
     bookingUrl: bookingPreviewUrl(row.booking_slug),
+    billingExempt: Number(row.billing_exempt) === 1,
     billing: { ...billingJson(row, row.driver_count || 0), textsThisMonth: row.texts_month || 0, textingReady: !textingProblem(env), access: (({ state, locked, until, reason }) => ({ state, locked, until, reason }))(billingAccess(row, Date.now())), pastDueAt: row.billing_past_due_at || null }
   }));
   await writeAudit(env, user.userId, "accounts.list", "platform", "", { count: accounts.length });
@@ -3505,8 +3538,9 @@ async function driverCountFor(env, companyId) {
 }
 __name(driverCountFor, "driverCountFor");
 async function billingRow(env, id) {
+  const exemptSel = await exemptCols(env, "");
   return env.DB.prepare(
-    `SELECT id, name, kind, billing_plan, sms_addon_enabled, sms_setup_billed_at, stripe_customer_id, stripe_subscription_id, stripe_livemode, billing_status, billing_paid_through, billing_last_paid_at, setup_fee, pm_brand, pm_last4, pm_exp_month, pm_exp_year FROM companies WHERE id = ?`
+    `SELECT id, name, kind, billing_plan, sms_addon_enabled, sms_setup_billed_at, stripe_customer_id, stripe_subscription_id, stripe_livemode, billing_status, billing_paid_through, billing_last_paid_at, setup_fee, pm_brand, pm_last4, pm_exp_month, pm_exp_year${exemptSel} FROM companies WHERE id = ?`
   ).bind(id).first();
 }
 __name(billingRow, "billingRow");
@@ -3527,7 +3561,7 @@ async function ownerBilling(request, env) {
   const row = await billingRow(env, user.companyId);
   if (!row) return fail(404, "Not found.");
   const b = billingJson(row, await driverCountFor(env, row.id));
-  return json({ ok: true, billing: { plan: b.plan, planLabel: b.planLabel, smsAddon: b.smsAddon, smsAllowed: b.smsAllowed, smsPriceText: b.smsPriceText, smsNote: b.smsNote, monthlyEstimate: b.monthlyEstimate, canManageBilling: !!row.stripe_customer_id, livemode: b.livemode } });
+  return json({ ok: true, billing: { plan: b.plan, planLabel: b.planLabel, smsAddon: b.smsAddon, smsAllowed: b.smsAllowed, smsPriceText: b.smsPriceText, smsNote: b.smsNote, monthlyEstimate: b.monthlyEstimate, canManageBilling: !!row.stripe_customer_id, free: Number(row.billing_exempt) === 1, livemode: b.livemode } });
 }
 __name(ownerBilling, "ownerBilling");
 // Stripe customer portal: card update + invoice history only. Owner only; needs the company's Stripe customer.
@@ -3771,6 +3805,7 @@ async function platformSmsChange(request, env, id) {
   const setupFee = setupFeeOf(row);
   const enabled = body.enabled;
   if (enabled && !smsAllowed(plan)) return fail(400, "The texting add-on is for Small fleet and Fleet plans only.");
+  if (enabled && Number(row.billing_exempt) === 1) return fail(409, SMS_FREE_ACCOUNT_NOTE);
   if (enabled && !payingNow(row)) return fail(409, SMS_NOT_PAYING_NOTE);
   const now = Date.now();
   let stripeNote = "No Stripe subscription yet, so only the account setting changed.";
@@ -3836,6 +3871,7 @@ async function platformStartSubscription(request, env, id) {
   if (isResponse(body)) return body;
   const row = await billingRow(env, id);
   if (!row) return fail(404, "No company with that id.");
+  if (Number(row.billing_exempt) === 1) return fail(409, FREE_ACCOUNT_BILLING_NOTE);
   const problem = stripeKeyProblem(env);
   if (problem) return fail(503, problem.replace(" Texting was saved on the account only.", ""));
   const plan = planOf(row);
@@ -3886,6 +3922,34 @@ async function platformStartSubscription(request, env, id) {
   }
 }
 __name(platformStartSubscription, "platformStartSubscription");
+// Free account (no charge) switch. Platform admin only. Never touches Stripe or the stored trial columns.
+// ON: refused while the company has a live Stripe subscription (cancel it in Stripe first: this switch never cancels one).
+// OFF: normal rules resume from the stored state (a manual trial already past its limit ends again on the next check;
+// nothing is charged: a company that can be switched on has no live subscription to convert).
+const FREE_ACCOUNT_BILLING_NOTE = "This is a free account (no charge), so subscriptions and setup fees are off. Turn Free account off first.";
+async function platformBillingExempt(request, env, id) {
+  const user = await platformUser(request, env, true);
+  if (isResponse(user)) return user;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  if (typeof body.exempt !== "boolean") return fail(400, "Send exempt: true or false.");
+  if (!(await hasExemptColumn(env))) return fail(503, "Database update needed (migration 0024_billing_exempt) before the free account switch can be used. Nothing was changed.");
+  const row = await billingRow(env, id);
+  if (!row) return fail(404, "No company with that id.");
+  const was = Number(row.billing_exempt) === 1;
+  if (body.exempt && !was) {
+    const live = row.stripe_subscription_id && (row.billing_status || "") !== "canceled";
+    if (live) return fail(409, `This company has a live Stripe subscription (${row.billing_status || "unknown status"}). Making it a free account does not cancel it, so cancel it in Stripe first. Nothing was changed.`);
+  }
+  const now = Date.now();
+  if (body.exempt) await env.DB.prepare("UPDATE companies SET billing_exempt = 1, billing_exempt_at = COALESCE(CASE WHEN billing_exempt = 1 THEN billing_exempt_at END, ?) WHERE id = ?").bind(now, id).run();
+  else await env.DB.prepare("UPDATE companies SET billing_exempt = 0 WHERE id = ?").bind(id).run();
+  if (body.exempt !== was) await writeAudit(env, user.userId, body.exempt ? "billing.free_on" : "billing.free_off", "company", id, { name: row.name });
+  const fresh = await billingRow(env, id);
+  const t = await companyTrial(env, id);
+  return json({ ok: true, id, exempt: body.exempt, changed: body.exempt !== was, billing: billingJson(fresh, await driverCountFor(env, id)), trial: t ? trialJson(t) : null });
+}
+__name(platformBillingExempt, "platformBillingExempt");
 // Change a company's setup-fee choice. Only affects setup fees billed after the change
 // (the plan setup at subscription start, and the texting setup fee when texting is first turned on).
 async function platformSetupFeeChange(request, env, id) {
@@ -3897,6 +3961,7 @@ async function platformSetupFeeChange(request, env, id) {
   if (!setupFee) return fail(400, "Setup fee must be free, charge, or beta.");
   const row = await billingRow(env, id);
   if (!row) return fail(404, "No company with that id.");
+  if (Number(row.billing_exempt) === 1) return fail(409, FREE_ACCOUNT_BILLING_NOTE);
   const before = setupFeeOf(row);
   await env.DB.prepare("UPDATE companies SET setup_fee = ?, billing_updated_at = ? WHERE id = ?").bind(setupFee, Date.now(), id).run();
   await writeAudit(env, user.userId, "billing.setup_fee", "company", id, { name: row.name, setup_fee: setupFee, before });
@@ -5263,7 +5328,7 @@ __name(invoiceText, "invoiceText");
 // Gating (Jesse, Nov 19, 2026): free trial uses standard stock. Owners on a paid plan edit their own brand;
 // a platform admin (assisted setup) can set one for any company, and an admin-set brand renders on any plan.
 async function companyPaid(env, companyId) {
-  const row = await env.DB.prepare(`SELECT ${TRIAL_COLS} FROM companies c WHERE c.id = ?`).bind(companyId).first();
+  const row = await env.DB.prepare(`SELECT ${await trialCols(env)} FROM companies c WHERE c.id = ?`).bind(companyId).first();
   if (!row) return false;
   return trialState(row, 0).plan === "active";
 }
@@ -6489,7 +6554,7 @@ import { validateRateSheet, sheetForEditor, publicSheetInfo, computeQuote, needs
 import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
 import { billingAccess, billingBanner, lockedView, lockedMessage } from "./access.js";
-import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
+import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, SMS_FREE_ACCOUNT_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
 import { assistedActive, assistedChatOrigin, assistedEnableProblem, assistedJson, assistedLinePaidThrough, assistedPaid, assistedPriceId, grantOf, parseAssistedConfig, sanitizeAssistedConfig, ASSISTED_BOOKING_GRANTS, ASSISTED_UNAVAILABLE_NOTE } from "./assisted-booking.js";
 import { verifyStripeSignature, HANDLED_EVENTS, subStatusToBilling, refsOf, paidThroughMs, webhookLivemodeDecision } from "./stripe_webhook.js";
 import { usCanadaE164, onMyWayMessage, arrivedMessage, sendBlandSms, textingProblem, recipientProblem, smsMode } from "./sms.js";

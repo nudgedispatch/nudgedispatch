@@ -140,7 +140,9 @@ export function payingNow(company, now = Date.now()) {
   if (st === "canceled" || st === "incomplete") return false;
   return !!(company.billing_paid_through && now < Number(company.billing_paid_through));
 }
+export const SMS_FREE_ACCOUNT_NOTE = "Free accounts don't have the billed texting add-on.";
 export function smsEnableProblem(company, now = Date.now()) {
+  if (company && Number(company.billing_exempt) === 1) return SMS_FREE_ACCOUNT_NOTE;
   if (!smsAllowed(planOf(company))) return "Texting is for Small fleet and Fleet plans.";
   if (!payingNow(company, now)) return SMS_NOT_PAYING_NOTE;
   return "";
@@ -149,6 +151,8 @@ export function billingJson(company, driverCount) {
   const plan = planOf(company);
   const smsProblem = smsEnableProblem(company);
   return {
+    exempt: !!company && Number(company.billing_exempt) === 1,
+    exemptAt: (company && company.billing_exempt_at) || null,
     smsCanEnable: !smsProblem,
     smsEnableNote: smsProblem,
     plan,

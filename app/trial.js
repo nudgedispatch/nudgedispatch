@@ -68,6 +68,11 @@ function plural(n, one, many) {
   return n + " " + (n === 1 ? one : many);
 }
 
+// Free account (no charge): set by the platform admin only. A missing column reads as not exempt.
+export function isBillingExempt(company) {
+  return !!company && Number(company.billing_exempt) === 1;
+}
+
 export function isAutoTrial(company) {
   return !!company && company.trial_billing === AUTO_TRIAL;
 }
@@ -90,11 +95,17 @@ export function trialState(company, completed, now = Date.now(), timeLimitDays =
   const convertedAt = num(company && company.trial_converted_at);
   const canceledAt = num(company && company.trial_canceled_at);
   const base = {
+    free: false,
     plan: status, startedAt, endsAt, rideLimit, days, ridesUsed, ridesLeft, daysLeft, timeLimited: timed,
     auto, convertedAt, canceledAt, needsConversion: false,
     noticeDismissed: !!num(company && company.trial_notice_dismissed_at)
   };
 
+  if (isBillingExempt(company)) {
+    // Free account (platform admin switch, Dec 9, 2026): never limited, never converted, never ended.
+    // The stored trial columns are left alone, so turning the switch off resumes from exactly where they are.
+    return { ...base, plan: "active", state: "free", free: true, open: true, needsConversion: false, endedAt: null, endedReason: "", newlyEnded: false };
+  }
   if (status === "active") {
     // Paying. A self-serve trial that just converted shows one informational notice until dismissed.
     const state = auto && convertedAt && !base.noticeDismissed ? "converted" : "active";
@@ -133,7 +144,7 @@ export function trialState(company, completed, now = Date.now(), timeLimitDays =
 // Owner-facing copy on Rides. Calm, plain words. No buttons except "Dismiss" on the converted notice.
 export function trialBanner(t, contactEmail = TRIAL_CONTACT_EMAIL) {
   const contact = TRIAL_CONTACT_NAME + " at " + contactEmail;
-  if (t.state === "active") return null;
+  if (t.state === "active" || t.state === "free") return null;
   const rides = `${t.ridesUsed} of ${t.rideLimit} free rides used`;
   if (t.state === "converted") {
     return {
@@ -257,7 +268,9 @@ export function stripeTrialEnd(nowMs = Date.now(), horizonDays = TRIAL_STRIPE_HO
 }
 
 // Admin changes. Returns the new column values or { error }.
+export const FREE_ACCOUNT_TRIAL_NOTE = "This is a free account, so trial limits do not apply. Turn Free account off first to change the trial.";
 export function applyTrialChange(company, body, now = Date.now()) {
+  if (isBillingExempt(company)) return { error: FREE_ACCOUNT_TRIAL_NOTE };
   const next = {
     trial_status: TRIAL_STATUSES.includes(company.trial_status) ? company.trial_status : "trial",
     trial_ride_limit: int(company.trial_ride_limit, TRIAL_RIDE_LIMIT),
@@ -296,6 +309,7 @@ export function trialJson(t, company) {
   return {
     plan: t.plan,
     state: t.state,
+    free: !!t.free,
     open: t.open,
     ridesUsed: t.ridesUsed,
     rideLimit: t.rideLimit,
@@ -332,6 +346,7 @@ export function trialJson(t, company) {
 export const LIVE_SUB_STATUSES = ["active", "past_due", "incomplete", "trialing", "unpaid"];
 export function moveBackToTrial(company, completed, now = Date.now()) {
   if (!company) return { error: "No company." };
+  if (isBillingExempt(company)) return { error: FREE_ACCOUNT_TRIAL_NOTE };
   const sub = company.stripe_subscription_id || null;
   const billing = company.billing_status || "";
   const paidBefore = !!(num(company.trial_converted_at) || num(company.billing_last_paid_at) || num(company.billing_paid_through));
