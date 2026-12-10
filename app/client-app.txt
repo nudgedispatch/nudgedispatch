@@ -2796,6 +2796,7 @@ async function renderSettings(gen) {
     ${state.me.role === "owner" ? `<section class="card" id="paypal-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<section class="card" id="assisted-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<div id="alerts-top"></div><div id="alerts"></div><section class="card" id="cal-card" hidden></section>` : ""}
+    ${state.me.role === "owner" ? `<section class="card cbx" id="cb-card" hidden></section>` : ""}
     <p class="note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
     <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     ${state.me.role === "owner" ? accountCardHtml() : ""}
@@ -2805,6 +2806,7 @@ async function renderSettings(gen) {
   if (state.me.role === "owner") loadPayPalCard(gen);
   if (state.me.role === "owner") loadAssistedCard(gen);
   if (state.me.role === "owner") { paintRideAlerts(gen); syncRideAlerts(); loadCalendarCard(gen); }
+  if (state.me.role === "owner") loadConciergeCard(gen);
   const presets = document.querySelector("#theme-presets");
   const themeInput = document.querySelector("#themeColor");
   const paintSettingsTheme = () => {

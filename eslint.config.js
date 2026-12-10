@@ -27,6 +27,8 @@ export default [
       "app/theme.js",
       "app/paypal.js",
       "app/paypal-mock.js",
+      "app/concierge.js",
+      "app/concierge-api.js",
       "chat-worker/src/**/*.js",
       "test/**/*.js",
       "scripts/**/*.js",
@@ -51,6 +53,8 @@ export default [
         Headers: "readonly",
         AbortController: "readonly",
         clearTimeout: "readonly",
+        caches: "readonly",
+        AbortSignal: "readonly",
       },
     },
     rules: {
