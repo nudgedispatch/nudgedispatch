@@ -292,7 +292,7 @@ function setTag() {
 
 async function signOut() {
   hideA2hsPrompt();
-  if (isDriverView()) { stopDriverPolling(); await turnOffRideAlerts().catch(() => {}); rideAlerts.config = null; rideAlerts.synced = false; }
+  if (isAlertView()) { stopDriverPolling(); await turnOffRideAlerts().catch(() => {}); rideAlerts.config = null; rideAlerts.synced = false; }
   await api("/api/logout", { method: "POST", body: {} });
   state.me = null;
   location.hash = "#/login";
@@ -2268,6 +2268,58 @@ async function loadAssistedCard(gen, note, ok) {
   };
 }
 
+// Calendar link (owner only, migration 0029). The full link is shown once, when it is made; only a hash is kept.
+function calendarWhen(ms) {
+  return ms ? new Date(ms).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET" : "";
+}
+async function loadCalendarCard(gen, created) {
+  const card = document.querySelector("#cal-card");
+  if (!card) return;
+  const r = await api("/api/calendar-feed");
+  if (gen !== undefined && gen !== renderGen) return;
+  if (!r.data.ok || !r.data.ready) { card.hidden = true; return; }
+  const url = created && created.url ? created.url : "";
+  const webcal = url ? url.replace(/^https?:/, "webcal:") : "";
+  card.innerHTML = `<h2>Calendar link</h2>
+    <p class="sub">See your confirmed rides in Google Calendar, Apple Calendar or Outlook. Anyone with the link can see ride times, addresses, passenger first names and driver names (never phone numbers or emails), so treat it like a password. Your calendar app refreshes it on its own, usually every few hours.</p>
+    ${url ? `<label class="full">Your private link (shown once)<input id="cal-url" readonly value="${esc(url)}" autocomplete="off" spellcheck="false"></label>
+      <div class="actions"><button class="btn" type="button" id="cal-copy">Copy link</button><a class="btn ghost" id="cal-webcal" href="${esc(webcal)}">Open in Apple Calendar</a></div>
+      <p class="sub">Google Calendar: on a computer, Other calendars, +, From URL, paste the link. Outlook: Add calendar, Subscribe from web.</p>` : ""}
+    ${r.data.active
+      ? `<p class="sub" id="cal-state">${url ? "The link is on." : "A link is on, made " + esc(calendarWhen(r.data.createdAt)) + "."}${r.data.lastUsedAt ? " Last opened " + esc(calendarWhen(r.data.lastUsedAt)) + "." : " Not opened yet."}</p>
+         <div class="actions"><button class="btn ghost" type="button" id="cal-new">Make a new link</button><button class="btn ghost" type="button" id="cal-off">Turn it off</button></div>`
+      : `<button class="btn full" type="button" id="cal-on">Turn on calendar link</button>`}
+    <p class="err" id="cal-msg"></p>`;
+  card.hidden = false;
+  const msg = card.querySelector("#cal-msg");
+  const make = async () => {
+    const d = await api("/api/calendar-feed", { method: "POST", body: {} });
+    if (!d.data.ok) return setMsg(msg, d.data.error || "Could not make the link.", false);
+    loadCalendarCard(gen, d.data);
+  };
+  const on = card.querySelector("#cal-on");
+  if (on) on.onclick = () => { on.disabled = true; make(); };
+  const fresh = card.querySelector("#cal-new");
+  if (fresh) fresh.onclick = () => { if (confirm("Make a new link? The old one stops working right away, so calendars using it will need the new link.")) make(); };
+  const off = card.querySelector("#cal-off");
+  if (off) off.onclick = async () => {
+    if (!confirm("Turn the calendar link off? Calendars using it stop updating.")) return;
+    const d = await api("/api/calendar-feed", { method: "DELETE", body: {} });
+    if (!d.data.ok) return setMsg(msg, d.data.error || "Could not turn it off.", false);
+    loadCalendarCard(gen);
+  };
+  const copy = card.querySelector("#cal-copy");
+  if (copy) copy.onclick = async () => {
+    const input = card.querySelector("#cal-url");
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
+      else { input.focus(); input.select(); document.execCommand("copy"); }
+      copy.textContent = "Copied";
+    } catch { input.focus(); input.select(); setMsg(msg, "Press and hold the link to copy it.", false); }
+    setTimeout(() => { copy.textContent = "Copy link"; }, 2000);
+  };
+}
+
 const LOGO_MAX_EDGE = 384;
 const LOGO_MAX_DATA_URL = 180000;
 function imageFromUrl(url) {
@@ -2729,6 +2781,7 @@ async function renderSettings(gen) {
     </form>
     ${state.me.role === "owner" ? `<section class="card" id="paypal-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<section class="card" id="assisted-card" hidden></section>` : ""}
+    ${state.me.role === "owner" ? `<div id="alerts-top"></div><div id="alerts"></div><section class="card" id="cal-card" hidden></section>` : ""}
     <p class="note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
     <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     ${state.me.role === "owner" ? accountCardHtml() : ""}
@@ -2737,6 +2790,7 @@ async function renderSettings(gen) {
   if (state.me.role === "owner") loadPaymentCard(gen);
   if (state.me.role === "owner") loadPayPalCard(gen);
   if (state.me.role === "owner") loadAssistedCard(gen);
+  if (state.me.role === "owner") { paintRideAlerts(gen); syncRideAlerts(); loadCalendarCard(gen); }
   const presets = document.querySelector("#theme-presets");
   const themeInput = document.querySelector("#themeColor");
   const paintSettingsTheme = () => {
@@ -4220,6 +4274,14 @@ const rideAlerts = { config: null, audio: null, unlocked: false, seen: null, pol
 const ALERT_VIBRATE = [300, 120, 300, 120, 600];
 
 function isDriverView() { return !!(state.me && state.me.role === "driver"); }
+// Owners can opt in to new booking request alerts (batch E). Same phone permission and subscription as drivers.
+function isOwnerAlertView() { return !!(state.me && state.me.role === "owner"); }
+function isAlertView() { return isDriverView() || isOwnerAlertView(); }
+function alertWords() {
+  return isOwnerAlertView()
+    ? { noun: "Booking alerts", lc: "booking alerts", ask: "Get an alert on this phone when a new booking request comes in, even with Nudge closed.", on: "Turn on booking alerts", onLine: "You get a notification with your phone's alert sound when a customer sends a booking request, even when Nudge is closed. It shows the pickup time and area, never a name or phone number. Keep the ringer on.", when: "when a booking request comes in" }
+    : { noun: "Ride alerts", lc: "ride alerts", ask: "Hear a sound when a ride is assigned, even with Nudge closed.", on: "Turn on ride alerts", onLine: "You get a notification with your phone's alert sound when a ride is assigned, even when Nudge is closed. Keep the ringer on.", when: "when a ride is assigned" };
+}
 function alertIsIos() {
   return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
@@ -4250,7 +4312,7 @@ function alertAudio() {
 }
 // Browsers only allow sound after a tap. The first tap anywhere unlocks it silently.
 function unlockAlertSound() {
-  if (rideAlerts.unlocked || !isDriverView()) return;
+  if (rideAlerts.unlocked || !isAlertView()) return;
   const audio = alertAudio();
   audio.muted = true;
   const done = () => { audio.pause(); audio.currentTime = 0; audio.muted = false; };
@@ -4287,7 +4349,8 @@ function showRideAlertBanner(alert) {
 }
 
 function onRideAlert(alert) {
-  if (!isDriverView() || !alert) return;
+  if (!alert || !isAlertView()) return;
+  if (isOwnerAlertView() && alert.kind !== "request" && alert.kind !== "test") return;
   if (alert.rideId && alert.kind === "assigned") {
     const key = alert.kind + ":" + alert.rideId;
     if (rideAlerts.alerted.has(key)) return;
@@ -4360,7 +4423,7 @@ async function saveSubscription(sub) {
 }
 // Re-register once per session so a rotated subscription keeps working.
 async function syncRideAlerts() {
-  if (rideAlerts.synced || !isDriverView() || !alertPushSupported() || Notification.permission !== "granted") return;
+  if (rideAlerts.synced || !isAlertView() || !alertPushSupported() || Notification.permission !== "granted") return;
   rideAlerts.synced = true;
   const config = await rideAlertConfig();
   if (!config.enabled) return;
@@ -4401,7 +4464,8 @@ async function turnOffRideAlerts() {
 async function paintRideAlerts(gen, message) {
   const top = document.querySelector("#alerts-top");
   const bottom = document.querySelector("#alerts");
-  if (!top || !bottom || !isDriverView()) return;
+  if (!top || !bottom || !isAlertView()) return;
+  const W = alertWords();
   const config = await rideAlertConfig();
   if (gen !== renderGen) return;
   top.innerHTML = "";
@@ -4414,29 +4478,29 @@ async function paintRideAlerts(gen, message) {
   let html;
   if (ios && !alertIsStandalone()) {
     html = `<section class="card ride-alerts compact" id="ride-alerts-card">
-      <p class="ra-line"><span aria-hidden="true">🔔</span> Get a sound when a ride is assigned: add Nudge to your Home Screen first.</p>
+      <p class="ra-line"><span aria-hidden="true">🔔</span> Get a sound ${W.when}: add Nudge to your Home Screen first.</p>
       <details class="ra-more"><summary>Show me how</summary>
-        <ol class="alerts-steps"><li>In Safari, tap Share <span aria-hidden="true">⬆︎</span>.</li><li>Tap <strong>Add to Home Screen</strong>, then Add.</li><li>Open Nudge from the Home Screen icon and sign in.</li><li>Tap <strong>Turn on ride alerts</strong>.</li></ol>
-        <p class="sub">Needs iOS 16.4 or later. While Nudge is open here, it still chimes for new rides.</p>${hear}
+        <ol class="alerts-steps"><li>In Safari, tap Share <span aria-hidden="true">⬆︎</span>.</li><li>Tap <strong>Add to Home Screen</strong>, then Add.</li><li>Open Nudge from the Home Screen icon and sign in.</li><li>Tap <strong>${W.on}</strong>.</li></ol>
+        <p class="sub">Needs iOS 16.4 or later. ${isOwnerAlertView() ? "" : "While Nudge is open here, it still chimes for new rides."}</p>${hear}
       </details>${msg}</section>`;
   } else if (!alertPushSupported()) {
-    html = `<section class="card ride-alerts compact" id="ride-alerts-card"><p class="ra-line"><span aria-hidden="true">🔔</span> ${ios ? "Update to iOS 16.4 or later for ride alerts." : "This browser can't show ride alerts. On Android, use Chrome."} While Nudge is open, it still chimes for new rides.</p>${msg}</section>`;
+    html = `<section class="card ride-alerts compact" id="ride-alerts-card"><p class="ra-line"><span aria-hidden="true">🔔</span> ${ios ? "Update to iOS 16.4 or later for " + W.lc + "." : "This browser can't show " + W.lc + ". On Android, use Chrome."}${isOwnerAlertView() ? "" : " While Nudge is open, it still chimes for new rides."}</p>${msg}</section>`;
   } else if (Notification.permission === "denied") {
-    html = `<section class="card ride-alerts compact" id="ride-alerts-card"><p class="ra-line"><span aria-hidden="true">🔕</span> Ride alerts are blocked. ${ios ? "Turn on notifications in Settings → Notifications → Nudge." : "Allow notifications for this site in your browser's site settings."}</p>${msg}</section>`;
+    html = `<section class="card ride-alerts compact" id="ride-alerts-card"><p class="ra-line"><span aria-hidden="true">🔕</span> ${W.noun} are blocked. ${ios ? "Turn on notifications in Settings → Notifications → Nudge." : "Allow notifications for this site in your browser's site settings."}</p>${msg}</section>`;
   } else {
     const sub = Notification.permission === "granted" ? await currentPushSubscription() : null;
     if (gen !== renderGen) return;
     if (sub) {
       where = bottom;
       html = `<details class="ride-alerts-status" id="ride-alerts-card"${message ? " open" : ""}>
-        <summary><span aria-hidden="true">🔔</span> Ride alerts are on for this phone</summary>
-        <p class="sub">You get a notification with your phone's alert sound when a ride is assigned, even when Nudge is closed. Keep the ringer on.</p>
+        <summary><span aria-hidden="true">🔔</span> ${W.noun} are on for this phone</summary>
+        <p class="sub">${W.onLine}</p>
         <div class="ra-actions"><button class="btn ghost" type="button" id="alerts-test">Send test alert</button><button class="btn ghost" type="button" id="alerts-off">Turn off</button></div>
         ${msg}</details>`;
     } else {
       html = `<section class="card ride-alerts compact" id="ride-alerts-card">
-        <p class="ra-line"><span aria-hidden="true">🔔</span> Hear a sound when a ride is assigned, even with Nudge closed.</p>
-        <button class="btn full" type="button" id="alerts-on">Turn on ride alerts</button>${msg}</section>`;
+        <p class="ra-line"><span aria-hidden="true">🔔</span> ${W.ask}</p>
+        <button class="btn full" type="button" id="alerts-on">${W.on}</button>${msg}</section>`;
     }
   }
   where.innerHTML = html;
@@ -4445,7 +4509,7 @@ async function paintRideAlerts(gen, message) {
   if (on) on.onclick = async () => {
     on.disabled = true;
     const problem = await turnOnRideAlerts();
-    paintRideAlerts(renderGen, problem ? { text: problem } : { ok: true, text: "Ride alerts are on. Tap Send test alert to hear it." });
+    paintRideAlerts(renderGen, problem ? { text: problem } : { ok: true, text: W.noun + " are on. Tap Send test alert to hear it." });
   };
   const testBtn = box.querySelector("#alerts-test");
   if (testBtn) testBtn.onclick = async () => {
@@ -4457,7 +4521,7 @@ async function paintRideAlerts(gen, message) {
       : { text: result.data.error || "Could not send a test alert." });
   };
   const off = box.querySelector("#alerts-off");
-  if (off) off.onclick = async () => { off.disabled = true; await turnOffRideAlerts(); paintRideAlerts(renderGen, { ok: true, text: "Ride alerts are off on this phone." }); };
+  if (off) off.onclick = async () => { off.disabled = true; await turnOffRideAlerts(); paintRideAlerts(renderGen, { ok: true, text: W.noun + " are off on this phone." }); };
   const sound = box.querySelector("#alerts-sound");
   if (sound) sound.onclick = () => { unlockAlertSound(); playRideAlert(); };
 }

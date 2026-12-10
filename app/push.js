@@ -212,7 +212,7 @@ export function pickupArea(address) {
   return area.length > 48 ? area.slice(0, 47).trimEnd() + "…" : area;
 }
 
-/** Notification content for a ride event. No rider name or phone on the lock screen. */
+/** Notification content for a ride event. No rider name, phone or full address on the lock screen. */
 export function rideAlertPayload(kind, ride, companyName = "") {
   const when = pickupWhen(ride.pickup_date, ride.pickup_time);
   const area = pickupArea(ride.pickup);
@@ -225,8 +225,11 @@ export function rideAlertPayload(kind, ride, companyName = "") {
   if (kind === "unassigned") {
     return { ...base, title: "Ride moved off your list", body: detail || "This ride is no longer assigned to you.", url: "/#/rides", requireInteraction: false };
   }
+  if (kind === "request") {
+    return { ...base, title: "New booking request", body: detail || "Open Nudge to review it.", url: "/#/rides", requireInteraction: true };
+  }
   if (kind === "cancelled") {
     return { ...base, title: "Ride cancelled", body: detail || "A ride you were assigned was cancelled.", url: "/#/rides", requireInteraction: false };
   }
-  return { ...base, kind: "test", rideId: "", tag: "nudge-test", title: "Test alert from Nudge", body: "Ride alerts are working on this phone.", url: "/#/rides", requireInteraction: false };
+  return { ...base, kind: "test", rideId: "", tag: "nudge-test", title: "Test alert from Nudge", body: "Alerts are working on this phone.", url: "/#/rides", requireInteraction: false };
 }

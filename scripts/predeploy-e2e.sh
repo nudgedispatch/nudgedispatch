@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Required before any booking deploy: phone (390px) and desktop (1024px) client journeys (plus the tgs canvas-fill
-# checks in canvas-fills.mjs, and the owner-app 412px journeys in parity-a-journeys.mjs, and the 360px and 412px ride-lifecycle journeys in parity-b-journeys.mjs, and the 360px and 412px rate-sheet and booking-tag journeys in parity-c-journeys.mjs, and the 360px and 412px invoice journeys in parity-d-journeys.mjs) on a local Worker with a throwaway database. Starts from a quote/website link with the airport prefilled,
+# checks in canvas-fills.mjs, and the owner-app 412px journeys in parity-a-journeys.mjs, and the 360px and 412px ride-lifecycle journeys in parity-b-journeys.mjs, and the 360px and 412px rate-sheet and booking-tag journeys in parity-c-journeys.mjs, and the 360px and 412px invoice journeys in parity-d-journeys.mjs, and the 360px and 412px alerts and calendar-link journeys in parity-e-journeys.mjs) on a local Worker with a throwaway database. Starts from a quote/website link with the airport prefilled,
 # switches the airport connection both ways, and goes through review. Never submits a booking.
 # On success writes .predeploy/PREDEPLOY_E2E with the commit it ran on.
 set -euo pipefail
@@ -21,4 +21,5 @@ node scripts/e2e/parity-a-journeys.mjs
 node scripts/e2e/parity-b-journeys.mjs
 node scripts/e2e/parity-c-journeys.mjs
 node scripts/e2e/parity-d-journeys.mjs
+node scripts/e2e/parity-e-journeys.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"
