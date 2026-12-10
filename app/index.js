@@ -1352,7 +1352,7 @@ function rideJson(row, role = "owner") {
     luggage: row.luggage ?? null,
     flightAlert: row.flight_alert ? { kind: row.flight_alert_kind, message: row.flight_alert, at: row.flight_alert_at } : null,
     updatedAt: row.updated_at,
-    ...owner ? { clientId: row.client_id, clientPhone: row.client_phone || "", clientEmail: row.client_email || "", fareCents: row.fare_cents, fare: money(row.fare_cents), notes: row.notes, payment: row.payment, source: row.source || "", quote: rideQuoteJson(row) } : {},
+    ...owner ? { driverVehicle: row.assigned_driver_vehicle || "", driverPlate: row.assigned_driver_plate || "", clientId: row.client_id, clientPhone: row.client_phone || "", clientEmail: row.client_email || "", fareCents: row.fare_cents, fare: money(row.fare_cents), notes: row.notes, payment: row.payment, source: row.source || "", quote: rideQuoteJson(row) } : {},
     schedule: rideSchedule({
       pickupDate: row.pickup_date,
       pickupTime: row.pickup_time,
@@ -2127,6 +2127,10 @@ async function decideBooking(request, env, id, decision) {
         const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36), { gate: true });
         if (chosen.error) return chosen.error;
         driverId = chosen.driverId;
+        if (driverId && body.force !== true) {
+          const clash = await driverClash(env, user.companyId, driverId, existing.pickup_date, existing.pickup_time, existing.id);
+          if (clash) return clash;
+        }
       } else if (!existing.driver_user_id) {
         pick = await pickDriver(env, user, existing.client_id, splitOnApprove ? [existing.pickup_date, existing.return_date] : [existing.pickup_date], { fallback: false, excludeRideIds: [existing.id] });
         driverId = pick.driverId;
@@ -3073,6 +3077,9 @@ async function handleApi(request, env) {
     if (path === "/api/platform/billing/sms-meter" && method === "POST") return platformSetupSmsMeter(request, env);
     if (path === "/api/invites/peek" && method === "POST") return peekInvite(request, env);
     if (path === "/api/sms/status" && method === "GET") return smsStatus(request, env);
+    if (path === "/api/sms/messages" && method === "GET") return listSentTexts(request, env);
+    if (path === "/api/account/password" && method === "POST") return changePassword(request, env);
+    if (path === "/api/logout-all" && method === "POST") return logoutEverywhere(request, env);
     const rideText = /^\/api\/rides\/([0-9a-f-]{36})\/text$/.exec(path);
     if (rideText && method === "POST") return postRideText(request, env, rideText[1]);
     if (path === "/api/billing" && method === "GET") return ownerBilling(request, env);
@@ -4067,6 +4074,91 @@ async function smsStatus(request, env) {
   return json({ ok: true, addon, ready: addon && !problem, problem, mode: smsMode(env), sentThisMonth: (sent && sent.n) || 0, included: 500 });
 }
 __name(smsStatus, "smsStatus");
+// Owner "Sent texts" list (Dec 9, 2026): every text Nudge sent or tried to send for this company, newest first.
+// Read only. The app never stores the message body or the full number, only the last four digits.
+var SENT_TEXT_KINDS = { on_my_way: "On my way", arrived: "Arrived" };
+async function listSentTexts(request, env) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const rows = await env.DB.prepare(
+    `SELECT s.id, s.kind, s.to_last4, s.status, s.reason, s.created_at, s.ride_id, c.name AS client_name, r.pickup_date, r.pickup_time
+     FROM sms_messages s
+     LEFT JOIN rides r ON r.id = s.ride_id AND r.company_id = s.company_id
+     LEFT JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
+     WHERE s.company_id = ? ORDER BY s.created_at DESC LIMIT 100`
+  ).bind(user.companyId).all();
+  const texts = (rows.results || []).map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    kindLabel: SENT_TEXT_KINDS[row.kind] || String(row.kind || "Text").slice(0, 30),
+    status: row.status,
+    toLast4: row.to_last4 || "",
+    reason: row.status === "sent" ? "" : String(row.reason || "").slice(0, 160),
+    at: row.created_at,
+    rideId: row.ride_id || "",
+    clientName: row.client_name || "",
+    rideDate: row.pickup_date || "",
+    rideTime: row.pickup_time || ""
+  }));
+  return json({ ok: true, texts });
+}
+__name(listSentTexts, "listSentTexts");
+// Owner password change and "Sign out everywhere" (Dec 9, 2026). Both use the existing users and sessions tables.
+// They check the session and CSRF directly, so a paused (billing-locked) owner can still secure the account.
+async function ownerSecurityUser(request, env) {
+  const user = await requireUser(request, env);
+  if (isResponse(user)) return user;
+  if (user.platformAdmin) return fail(404, "Not found.");
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const csrf = await requireCsrf(request, user);
+  if (csrf) return csrf;
+  return user;
+}
+__name(ownerSecurityUser, "ownerSecurityUser");
+async function changePassword(request, env) {
+  const user = await ownerSecurityUser(request, env);
+  if (isResponse(user)) return user;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  const current = typeof body.currentPassword === "string" ? body.currentPassword : "";
+  const next = typeof body.newPassword === "string" ? body.newPassword : "";
+  if (!current) return fail(400, "Enter your current password.");
+  const email = normEmail(user.email);
+  if (await loginLocked(env, email)) return fail(429, "Too many attempts. Wait a few minutes and try again.");
+  const checked = await checkPassword(env, email, current);
+  if (!checked || checked.id !== user.userId) {
+    await noteFailure(env, email);
+    return fail(401, "Your current password is wrong.");
+  }
+  const problem = newPasswordProblem(current, next, email);
+  if (problem) return fail(400, problem);
+  const hashed = await hashPassword(next);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET password_hash = ?, password_salt = ?, password_iterations = ?, password_kdf = ?, password_changed_at = ? WHERE id = ?")
+      .bind(hashed.hash, hashed.salt, hashed.iterations, PASSWORD_KDF, now, user.userId),
+    // Every other phone and browser is signed out. This one stays signed in.
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(user.userId, user.sessionId),
+    env.DB.prepare("INSERT INTO admin_audit (id, actor_user_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, 'account.password_change', 'user', ?, ?, ?)")
+      .bind(crypto.randomUUID(), user.userId, user.userId, JSON.stringify({ companyId: user.companyId }), now)
+  ]);
+  await clearFailures(env, email);
+  return json({ ok: true, signedOutElsewhere: true });
+}
+__name(changePassword, "changePassword");
+async function logoutEverywhere(request, env) {
+  const user = await ownerSecurityUser(request, env);
+  if (isResponse(user)) return user;
+  await revokeAll(env, user.userId);
+  await stopSharing(env, user.userId, user.companyId);
+  await env.DB.prepare("INSERT INTO admin_audit (id, actor_user_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, 'account.logout_all', 'user', ?, ?, ?)")
+    .bind(crypto.randomUUID(), user.userId, user.userId, JSON.stringify({ companyId: user.companyId }), Date.now()).run();
+  return json({ ok: true }, 200, { "set-cookie": clearCookie(request) });
+}
+__name(logoutEverywhere, "logoutEverywhere");
 async function postRideText(request, env, id) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
@@ -4644,11 +4736,47 @@ var RIDE_SELECT = `SELECT r.id, r.client_id, c.name AS client_name, c.phone AS c
   (SELECT fa.created_at FROM flight_alerts fa WHERE fa.company_id = r.company_id AND fa.ride_id = r.id ORDER BY fa.created_at DESC LIMIT 1) AS flight_alert_at
   FROM rides r JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
   LEFT JOIN drivers drv ON drv.user_id = r.driver_user_id AND drv.company_id = r.company_id`;
+// Owner Rides tabs (Dec 9, 2026). tab=upcoming | unpaid | all. Every tab also carries the requests waiting for approval
+// and the Today block (today's rides, plus any ride already in progress), so those never fall off a filtered tab.
+// No tab keeps the old single list. Drivers always get their own rides only, newest first.
 async function listRides(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
-  const rows = user.role === "driver" ? await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.driver_user_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId, user.userId).all() : await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId).all();
-  return json({ ok: true, rides: (rows.results || []).map((row) => rideJson(row, user.role)) });
+  if (user.role === "driver") {
+    const rows2 = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.driver_user_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId, user.userId).all();
+    return json({ ok: true, rides: (rows2.results || []).map((row) => rideJson(row, user.role)) });
+  }
+  const params = new URL(request.url).searchParams;
+  const tab = ridesTab(params.get("tab"));
+  if (!tab) {
+    const rows3 = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId).all();
+    return json({ ok: true, rides: (rows3.results || []).map((row) => rideJson(row, user.role)) });
+  }
+  const today = todayInZone();
+  const PENDING = "COALESCE(r.approval, '') = 'requested'";
+  const CLOSED = "(r.status = 'cancelled' OR COALESCE(r.approval, '') = 'declined')";
+  const TODAY = `(NOT ${CLOSED} AND NOT ${PENDING} AND ((r.pickup_date = ? AND r.status IN ('scheduled', 'completed')) OR (r.progress != '' AND r.pickup_date <= ? AND r.status != 'completed')))`;
+  let where;
+  let binds;
+  let limit = RIDES_TAB_LIMIT;
+  let offset = 0;
+  if (tab === "upcoming") {
+    where = `(${PENDING} OR ${TODAY} OR (NOT ${CLOSED} AND r.pickup_date >= ?))`;
+    binds = [today, today, today];
+  } else if (tab === "unpaid") {
+    where = `(${PENDING} OR ${TODAY} OR (NOT ${CLOSED} AND r.payment != 'paid'))`;
+    binds = [today, today];
+  } else {
+    limit = RIDES_ALL_PAGE;
+    offset = Math.max(0, Math.min(100000, Number.parseInt(params.get("offset") || "0", 10) || 0));
+    where = "1 = 1";
+    binds = [];
+  }
+  // One extra row tells us whether there is another page (All tab only; the other tabs are not paged).
+  const rows = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND ${where} ORDER BY r.pickup_date ${tab === "upcoming" ? "ASC" : "DESC"}, r.pickup_time ${tab === "upcoming" ? "ASC" : "DESC"} LIMIT ? OFFSET ?`).bind(user.companyId, ...binds, limit + 1, offset).all();
+  const list = rows.results || [];
+  const hasMore = list.length > limit;
+  return json({ ok: true, tab, today, offset, hasMore: tab === "all" ? hasMore : false, rides: list.slice(0, limit).map((row) => rideJson(row, user.role)) });
 }
 __name(listRides, "listRides");
 // Owner "Delete selected" for declined and cancelled rides (Dec 9, 2026, Jesse). Often these are test rides.
@@ -4783,10 +4911,12 @@ function rideFields(body) {
   if (fare === null) return { error: "Enter the fare in dollars, such as 125 or 125.50." };
   const stopsIn = readStops(body.stops);
   if (stopsIn.error) return { error: stopsIn.error };
+  const bags = readBags(body.bags);
+  if (bags.error) return { error: bags.error };
   const tripType = TRIP_TYPES.includes(body.tripType) ? body.tripType : "";
   const ret = readReturnWhen(tripType, date, body);
   if (ret.error) return { error: ret.error };
-  return { error: "", fields: { client_id: clientId, pickup_date: date, pickup_time: time, pickup, dropoff, passengers, flight, fare_cents: fare, notes, stops_json: stopsToStored(stopsIn.stops), trip_type: tripType, return_date: ret.returnDate, return_time: ret.returnTime } };
+  return { error: "", fields: { luggage: bags.value, source: readSource(body.source), client_id: clientId, pickup_date: date, pickup_time: time, pickup, dropoff, passengers, flight, fare_cents: fare, notes, stops_json: stopsToStored(stopsIn.stops), trip_type: tripType, return_date: ret.returnDate, return_time: ret.returnTime } };
 }
 __name(rideFields, "rideFields");
 async function createRide(request, env) {
@@ -4812,6 +4942,10 @@ async function createRide(request, env) {
       const chosen = await scheduleDriverFor(env, user, body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36), { gate: true });
       if (chosen.error) return chosen.error;
       driverId = chosen.driverId;
+      if (driverId && body.force !== true) {
+        const clash = await driverClash(env, user.companyId, driverId, f.pickup_date, f.pickup_time, "");
+        if (clash) return clash;
+      }
     } else {
       pick = await pickDriver(env, user, f.client_id, [f.pickup_date, f.return_date], { fallback: true });
       driverId = pick.driverId;
@@ -4819,14 +4953,15 @@ async function createRide(request, env) {
   }
   const split = shouldSplitRoundTrip(f.trip_type, f.pickup_date, f.return_date, f.return_time);
   const sameDayReturn = !!(f.trip_type === "round-trip" && f.return_date && f.return_time && !split);
-  const cols = "id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, source, trip_type, stops_json, return_date, return_time, group_id, leg";
+  const cols = "id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, source, trip_type, stops_json, return_date, return_time, group_id, leg, luggage";
+  const sourceText = f.source || "owner";
   if (split) {
     const fares = splitRoundTripFareCents(f.fare_cents);
     const returnId = crypto.randomUUID();
     const groupId = roundTripGroupId(id);
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, 'owner', ?, ?, '', '', ?, 1)`).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, fares.outboundCents, f.notes, now, now, f.trip_type, f.stops_json, groupId),
-      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, 'owner', ?, ?, '', '', ?, 2)`).bind(returnId, user.companyId, f.client_id, driverId, f.return_date, f.return_time, f.dropoff, f.pickup, f.passengers, f.flight, fares.returnCents, f.notes, now, now, f.trip_type, stopsToStored([]), groupId)
+      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 1, ?)`).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, fares.outboundCents, f.notes, now, now, sourceText, f.trip_type, f.stops_json, groupId, f.luggage),
+      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 2, ?)`).bind(returnId, user.companyId, f.client_id, driverId, f.return_date, f.return_time, f.dropoff, f.pickup, f.passengers, f.flight, fares.returnCents, f.notes, now, now, sourceText, f.trip_type, stopsToStored([]), groupId, f.luggage)
     ]);
     await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
     const row = await ownedRide(env, user, id);
@@ -4838,8 +4973,8 @@ async function createRide(request, env) {
     return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId], ...driverNote(pick) }, 201);
   }
   await env.DB.prepare(
-    `INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, 'owner', ?, ?, ?, ?, '', NULL)`
-  ).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, now, now, f.trip_type, f.stops_json, sameDayReturn ? f.return_date : "", sameDayReturn ? f.return_time : "").run();
+    `INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, ?, ?, '', NULL, ?)`
+  ).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, now, now, sourceText, f.trip_type, f.stops_json, sameDayReturn ? f.return_date : "", sameDayReturn ? f.return_time : "", f.luggage).run();
   await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
   if (driverId && user.accountKind === "fleet") queueRideAlert(request, env, user, id, driverId, "assigned");
   const row = await ownedRide(env, user, id);
@@ -5189,6 +5324,18 @@ async function getRide(request, env, id) {
   return json({ ok: true, ride: rideJson(row, user.role), invoice: invoice || null });
 }
 __name(getRide, "getRide");
+// Another live ride for this driver on the same date within the double-book window? Returns a 409 response, or null.
+async function driverClash(env, companyId, driverId, date, time, excludeId) {
+  const rows = await env.DB.prepare(
+    `SELECT r.id, r.pickup_time, c.name AS client_name FROM rides r JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
+     WHERE r.company_id = ? AND r.driver_user_id = ? AND r.pickup_date = ? AND r.status = 'scheduled' AND COALESCE(r.approval, '') NOT IN ('requested', 'declined')`
+  ).bind(companyId, driverId, date).all();
+  const hit = findDriverOverlap(rows.results || [], time, excludeId);
+  if (!hit) return null;
+  const who = await env.DB.prepare("SELECT name FROM drivers WHERE company_id = ? AND user_id = ?").bind(companyId, driverId).first();
+  return json({ ok: false, conflict: true, error: conflictMessage(who && who.name ? firstNameOf(who.name) : "", hit), conflictRideId: hit.id, conflictTime: hit.pickup_time }, 409);
+}
+__name(driverClash, "driverClash");
 async function updateRide(request, env, id) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
@@ -5211,7 +5358,9 @@ async function updateRide(request, env, id) {
     flight: body.flight ?? existing.flight,
     fare: body.fare === void 0 ? (existing.fare_cents / 100).toFixed(2) : body.fare,
     notes: body.notes ?? existing.notes,
-    stops: body.stops === void 0 ? parseStoredStops(existing.stops_json) : body.stops
+    stops: body.stops === void 0 ? parseStoredStops(existing.stops_json) : body.stops,
+    bags: body.bags === void 0 ? existing.luggage : body.bags,
+    source: body.source === void 0 ? existing.source : body.source
   });
   if (!parsed.fields) return fail(400, parsed.error);
   const client = await ownedClient(env, user.companyId, parsed.fields.client_id);
@@ -5221,12 +5370,23 @@ async function updateRide(request, env, id) {
     const blocked = await driverAssignBlock(env, user.companyId, str(body.driverUserId, 36));
     if (blocked) return fail(409, blocked);
   }
+  // Double-booking warning (Dec 9, 2026): assigning a driver who has another live ride within two hours that day.
+  // The owner can still go ahead: the app re-sends with force: true after they confirm.
+  if (user.accountKind === "fleet" && body.force !== true) {
+    const nextDriver = body.driverUserId === void 0 ? existing.driver_user_id : (body.driverUserId || null);
+    const changed = body.driverUserId !== void 0 && nextDriver !== existing.driver_user_id;
+    const moved = nextDriver && (parsed.fields.pickup_date !== existing.pickup_date || parsed.fields.pickup_time !== existing.pickup_time);
+    if (nextDriver && (changed || moved) && existing.status === "scheduled") {
+      const clash = await driverClash(env, user.companyId, nextDriver, parsed.fields.pickup_date, parsed.fields.pickup_time, id);
+      if (clash) return clash;
+    }
+  }
   const now = Date.now();
   const f = parsed.fields;
   await env.DB.prepare(
     `UPDATE rides SET client_id = ?, pickup_date = ?, pickup_time = ?, pickup = ?, dropoff = ?, passengers = ?, flight = ?,
-      fare_cents = ?, notes = ?, payment = ?, stops_json = ?, updated_at = ? WHERE company_id = ? AND id = ?`
-  ).bind(f.client_id, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, payment, f.stops_json, now, user.companyId, id).run();
+      fare_cents = ?, notes = ?, payment = ?, stops_json = ?, luggage = ?, source = ?, updated_at = ? WHERE company_id = ? AND id = ?`
+  ).bind(f.client_id, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, payment, f.stops_json, f.luggage, body.source === void 0 ? existing.source : f.source, now, user.companyId, id).run();
   if (body.driverUserId !== void 0 && body.driverUserId !== existing.driver_user_id) {
     if (user.accountKind !== "fleet") return fail(403, "An individual account cannot assign drivers.");
     const driverId = body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36);
@@ -6690,6 +6850,7 @@ import bookSwJs from "./client-book-sw.txt";
 import assistedBookJs from "./client-assisted.txt";
 import assistedBookCss from "./assisted-book.css";
 import { composeLogoIcon } from "./icon-compose.js";
+import { RIDES_TAB_LIMIT, RIDES_ALL_PAGE, ridesTab, findDriverOverlap, conflictMessage, readBags, readSource, newPasswordProblem } from "./ride-tools.js";
 import bookQrJs from "./client-book-qr.txt";
 import bookQrSwJs from "./client-book-qr-sw.txt";
 import bookQrCss from "./book-qr.css";

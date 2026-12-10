@@ -633,3 +633,22 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 #del-rides-box .btn.full { margin: 0; }
 #del-rides-confirm { margin-top: 10px; }
 #del-rides-confirm .title { font-weight: 700; }
+/* Iron Gate parity, batch A (Dec 9, 2026): Rides tabs, Today block, mark paid, client search, share text, account card */
+.ridetabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 12px; }
+.ridetab { min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 16px; padding: 8px 6px; }
+.ridetab.on { background: var(--teal); border-color: var(--teal); color: #111; }
+.list-btn .row { align-items: flex-start; }
+.list-btn .row .title { min-width: 0; overflow-wrap: anywhere; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; flex: 0 1 auto; }
+.todayh { color: var(--teal-2); }
+.today-prog { margin-top: 10px; }
+.today-prog .stage { margin-top: 6px; }
+.mark-paid { width: 100%; min-height: 48px; margin-top: 10px; }
+.rides-empty { color: var(--muted); text-align: center; margin: 18px 0; }
+.client-search { display: block; margin: 0 0 12px; }
+.client-search input { width: 100%; min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); padding: 10px 12px; }
+.client-none { color: var(--muted); }
+#share-text { width: 100%; max-width: 100%; min-height: 120px; resize: vertical; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 10px 12px; margin: 10px 0 0; }
+#account-card .fields input { width: 100%; }
+.text-row .row { align-items: flex-start; }
+@media print { .ridetabs, .mark-paid, #share-box, #edit-ride { display: none !important; } }
