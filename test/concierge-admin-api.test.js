@@ -240,10 +240,64 @@ test("concierge admin API: works before migration 0031 (no hotel contact columns
     const inv = await call(worker, `/api/concierge-admin/hotels/${made.data.hotelId}/concierges`, { method: "POST", session: boss, body: { firstName: "Jesse", lastInitial: "B", email: "jesse@avalon.example", sendEmail: true } });
     assert.equal(inv.status, 201);
     assert.equal(inv.data.emailed, false);
-    assert.match(inv.data.emailNote, /not set up/);
+    assert.match(inv.data.emailNote, /set up yet/);
     assert.ok(inv.data.setupUrl);
   } finally {
     if (worker) await worker.stop();
+    await rm(persistTo, { recursive: true, force: true });
+  }
+});
+
+test("concierge admin API: prod-like Resend test sender (403) still returns the setup link; duplicate email points at the existing person", { timeout: 300000 }, async () => {
+  const persistTo = await mkdtemp(join(tmpdir(), "nudge-cb-admin-403-"));
+  const hits = [];
+  const mock = createServer((req, res) => {
+    hits.push(req.url);
+    res.statusCode = 403;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ statusCode: 403, message: "You can only send testing emails to your own email address." }));
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  let worker;
+  try {
+    await applyMigrations(persistTo);
+    worker = await boot(persistTo, { PLATFORM_ADMIN_EMAILS: BOSS, RESEND_API_KEY: "test-resend-key", CB_RESEND_TEST: "http://127.0.0.1:" + mock.address().port, CANCEL_NOTIFY_FROM: "Nudge Dispatch <onboarding@resend.dev>" });
+    const boss = await owner(worker, BOSS, "Boss Limo");
+    const made = await call(worker, "/api/concierge-admin/hotels", { method: "POST", session: boss, body: { name: "Hotel Avalon", address: "400 Avalon Blvd, Alpharetta, GA" } });
+    const hid = made.data.hotelId;
+    const ov = (await call(worker, "/api/concierge-admin/overview", { session: boss })).data;
+    assert.equal(ov.email.ready, false, "test sender: the page does not offer email");
+    assert.equal(ov.email.testSender, true);
+
+    const inv = await call(worker, `/api/concierge-admin/hotels/${hid}/concierges`, { method: "POST", session: boss, body: { firstName: "Jesse", lastInitial: "B", email: "jesse@avalon.example", sendEmail: true } });
+    assert.equal(inv.status, 201, JSON.stringify(inv.data));
+    assert.match(inv.data.setupUrl, /\/concierge\/#\/setup\/[A-Za-z0-9_-]{43}$/, "link returned");
+    assert.equal(inv.data.emailed, false);
+    assert.equal(inv.data.emailNote, "Email isn't set up yet, copy or share this link.");
+    assert.equal(hits.length, 0, "the test sender is skipped, not called");
+    const id = inv.data.concierge.id;
+
+    // New link on the invited person.
+    const re = await call(worker, `/api/concierge-admin/concierges/${id}/invite`, { method: "POST", session: boss, body: { sendEmail: true } });
+    assert.equal(re.status, 200);
+    assert.match(re.data.setupUrl, /\/concierge\/#\/setup\/[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(re.data.setupUrl, inv.data.setupUrl);
+    assert.equal(re.data.emailNote, "Email isn't set up yet, copy or share this link.");
+    const setup = await call(worker, "/api/concierge/setup", { method: "POST", body: { token: re.data.setupUrl.split("/").pop(), password: "concierge-pass-123", policyConfirmed: true } });
+    assert.equal(setup.status, 200, "the newest link works");
+
+    // Duplicate email: 409 carries the existing person so the UI can offer New link / Show.
+    const dup = await call(worker, `/api/concierge-admin/hotels/${hid}/concierges`, { method: "POST", session: boss, body: { firstName: "Jesse", lastInitial: "B", email: "JESSE@avalon.example" } });
+    assert.equal(dup.status, 409);
+    assert.deepEqual(dup.data.existing, { id, hotelId: hid, name: "Jesse B.", status: "active", sameHotel: true });
+
+    // The hotel's concierge list includes the invited/active person.
+    const list = (await call(worker, "/api/concierge-admin/overview", { session: boss })).data.hotels.find((h) => h.id === hid).concierges;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, id);
+  } finally {
+    if (worker) await worker.stop();
+    mock.close();
     await rm(persistTo, { recursive: true, force: true });
   }
 });

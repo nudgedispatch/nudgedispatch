@@ -54,7 +54,7 @@ export function cbAdminResetCache() {
 export function emailInfo(env) {
   const key = !!env.RESEND_API_KEY && env.CONCIERGE_INVITE_EMAIL !== "off";
   const from = (env.CONCIERGE_INVITE_FROM || env.CANCEL_NOTIFY_FROM || "").trim() || RESEND_TEST_FROM;
-  return { ready: key, testSender: from === RESEND_TEST_FROM, from };
+  return { ready: key, testSender: /onboarding@resend\.dev/i.test(from), from };
 }
 
 function resendBase(env, request) {
@@ -66,10 +66,19 @@ function resendBase(env, request) {
   return "https://api.resend.com";
 }
 
-// Sends the setup link. Fails soft: returns { sent, reason }. Logs only a status, never the link or the address.
+export const CB_EMAIL_NOT_READY = "Email isn't set up yet, copy or share this link.";
+
+// Can this app email a concierge at all? Needs the Resend key, not switched off, and a sender that is not Resend's
+// shared test sender (onboarding@resend.dev only delivers to the Resend account owner, so it is skipped, not tried).
+export function emailUsable(env) {
+  const info = emailInfo(env);
+  return info.ready && !info.testSender;
+}
+
+// Sends the setup link. Never throws: returns { sent, reason, skipped }. Logs only a status, never the link or the address.
 async function sendInviteEmail(env, request, { to, name, hotel, url, reset }) {
   const info = emailInfo(env);
-  if (!info.ready) return { sent: false, reason: "Email is not set up on this app. Copy the link or share it instead." };
+  if (!emailUsable(env)) return { sent: false, skipped: true, reason: CB_EMAIL_NOT_READY };
   const first = String(name || "").split(" ")[0] || "there";
   const text = [
     `Hi ${first},`,
@@ -89,14 +98,12 @@ async function sendInviteEmail(env, request, { to, name, hotel, url, reset }) {
     });
     if (!res.ok) {
       console.log(JSON.stringify({ level: "warn", msg: "concierge invite email not sent", status: res.status, testSender: info.testSender }));
-      return { sent: false, reason: info.testSender && (res.status === 403 || res.status === 422)
-        ? "The email was not sent: the sending address is Resend's test sender, which only reaches the Nudge account owner. Copy the link or share it instead."
-        : "The email was not sent. Copy the link or share it instead." };
+      return { sent: false, reason: "The email was not sent. Copy or share this link." };
     }
     return { sent: true };
   } catch (error) {
     console.log(JSON.stringify({ level: "warn", msg: "concierge invite email failed", name: error instanceof Error ? error.name : "Error" }));
-    return { sent: false, reason: "The email was not sent. Copy the link or share it instead." };
+    return { sent: false, reason: "The email was not sent. Copy or share this link." };
   }
 }
 
@@ -149,7 +156,7 @@ export async function adminMe(request, env, deps) {
   const user = await adminUser(request, env, deps, false);
   if (deps.isResponse(user)) return user;
   const e = emailInfo(env);
-  return deps.json({ ok: true, email: { ready: e.ready, testSender: e.testSender }, contactReady: await contactReady(env) });
+  return deps.json({ ok: true, email: { ready: emailUsable(env), testSender: e.testSender }, contactReady: await contactReady(env) });
 }
 
 export async function adminOverview(request, env, deps) {
@@ -174,7 +181,7 @@ export async function adminOverview(request, env, deps) {
   const e = emailInfo(env);
   return deps.json({
     ok: true,
-    email: { ready: e.ready, testSender: e.testSender },
+    email: { ready: emailUsable(env), testSender: e.testSender },
     contactReady: withContact,
     month,
     hotels: hotels.map((h) => ({
@@ -279,10 +286,17 @@ async function newSetup(env, request, deps, id) {
 async function inviteResult(env, request, deps, row, hotelName, setup, wantEmail, reset) {
   let email = { sent: false, reason: "" };
   if (wantEmail) {
-    if (!(await deps.limitHit(env, "cbadmin-mail", 40, 24 * 60 * 60 * 1e3))) email = { sent: false, reason: "Too many emails today. Copy the link or share it instead." };
-    else email = await sendInviteEmail(env, request, { to: row.email, name: row.full_name, hotel: hotelName, url: setup.url, reset });
+    try {
+      if (!emailUsable(env)) email = { sent: false, skipped: true, reason: CB_EMAIL_NOT_READY };
+      else if (!(await deps.limitHit(env, "cbadmin-mail", 40, 24 * 60 * 60 * 1e3))) email = { sent: false, reason: "Too many emails today. Copy or share this link." };
+      else email = await sendInviteEmail(env, request, { to: row.email, name: row.full_name, hotel: hotelName, url: setup.url, reset });
+    } catch (error) {
+      console.log(JSON.stringify({ level: "warn", msg: "concierge invite email failed", name: error instanceof Error ? error.name : "Error" }));
+      email = { sent: false, reason: "The email was not sent. Copy or share this link." };
+    }
   }
-  return { setupUrl: setup.url, expiresAt: setup.expiresAt, emailed: email.sent, emailNote: email.sent ? "" : email.reason };
+  const note = email.sent ? "" : email.reason || (emailUsable(env) ? "" : CB_EMAIL_NOT_READY);
+  return { setupUrl: setup.url, expiresAt: setup.expiresAt, emailed: email.sent === true, emailRequested: wantEmail === true, emailSkipped: !emailUsable(env), emailNote: note };
 }
 
 export async function adminConciergeCreate(request, env, deps, hotelId) {
@@ -306,7 +320,10 @@ export async function adminConciergeCreate(request, env, deps, hotelId) {
     await env.DB.prepare("INSERT INTO cb_concierges (id, hotel_id, email, full_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)")
       .bind(id, hotelId, email, fullName, now, now).run();
   } catch (error) {
-    if (/UNIQUE/i.test(String(error && error.message))) return deps.fail(409, "A concierge with that email already exists.");
+    if (/UNIQUE/i.test(String(error && error.message))) {
+      const existing = await env.DB.prepare("SELECT id, hotel_id, full_name, status, password_hash FROM cb_concierges WHERE email = ?").bind(email).first();
+      return deps.json({ ok: false, error: "A concierge with that email already exists.", existing: existing ? { id: existing.id, hotelId: existing.hotel_id, name: existing.full_name, status: statusOf(existing), sameHotel: existing.hotel_id === hotelId } : null }, 409);
+    }
     throw error;
   }
   const setup = await newSetup(env, request, deps, id);

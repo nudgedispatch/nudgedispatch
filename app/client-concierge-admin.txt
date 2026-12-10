@@ -43,18 +43,18 @@ async function cadCopy(text, input) {
 function cadShowLink(host, result, name) {
   host.hidden = false;
   host.className = "cad-link";
-  host.innerHTML = `<p class="sub">${result.emailed ? "Emailed. " : ""}This setup link works once and expires in 7 days. It is shown only now; make a new one if you lose it.</p>
-    ${result.emailNote ? `<p class="note">${esc(result.emailNote)}</p>` : ""}
+  const note = result.emailed ? "Emailed. " : result.emailNote ? result.emailNote + " " : result.emailRequested ? "The email was not sent. Copy or share this link. " : "";
+  host.innerHTML = `<p class="sub cad-who">${esc(result.who || "")}</p><p class="sub">${esc(note)}This setup link works once and expires in 7 days. It is shown only now; make a new one if you lose it.</p>
     <input class="cad-url" readonly aria-label="Setup link" value="${esc(result.setupUrl)}">
     <div class="pend-actions cad-actions"><button class="btn" type="button" data-cad-copy>Copy link</button>${navigator.share ? `<button class="btn ghost" type="button" data-cad-share>Share link</button>` : ""}</div>
     <p class="err" data-cad-linkmsg role="status"></p>`;
   const input = host.querySelector(".cad-url");
-  const note = host.querySelector("[data-cad-linkmsg]");
-  host.querySelector("[data-cad-copy]").onclick = async () => cadMsg(note, (await cadCopy(result.setupUrl, input)) ? "Link copied." : "Could not copy. Press and hold the link to copy it.", true);
+  const msgEl = host.querySelector("[data-cad-linkmsg]");
+  host.querySelector("[data-cad-copy]").onclick = async () => cadMsg(msgEl, (await cadCopy(result.setupUrl, input)) ? "Link copied." : "Could not copy. Press and hold the link to copy it.", true);
   const share = host.querySelector("[data-cad-share]");
   if (share) share.onclick = async () => {
-    try { await navigator.share({ title: "Nudge Dispatch concierge invite", text: `${name ? name + ", your" : "Your"} Nudge Dispatch concierge invite:`, url: result.setupUrl }); cadMsg(note, "Shared.", true); }
-    catch (e) { if (!e || e.name !== "AbortError") cadMsg(note, "Sharing did not work. Use Copy link.", false); }
+    try { await navigator.share({ title: "Nudge Dispatch concierge invite", text: `${name ? name + ", your" : "Your"} Nudge Dispatch concierge invite:`, url: result.setupUrl }); cadMsg(msgEl, "Shared.", true); }
+    catch (e) { if (!e || e.name !== "AbortError") cadMsg(msgEl, "Sharing did not work. Use Copy link.", false); }
   };
 }
 
@@ -140,10 +140,84 @@ function cadPersonHtml(c) {
     <div class="sub">${esc(c.email)}</div><div class="sub">${esc(sign)}</div><div class="sub">${esc(stats)}</div>
     <div class="pend-actions cad-actions">${actions}</div>
     ${c.status !== "deactivated" ? `<label class="check cad-mail${CAD.data && CAD.data.email.ready ? "" : " hidden"}"><input type="checkbox" data-cad-mail="${esc(c.id)}"> Also email the new link</label>` : ""}
-    <div data-cad-link="${esc(c.id)}" hidden></div>
     <p class="err" data-cad-msg="${esc(c.id)}" role="alert"></p></div>`;
 }
 
+
+// Replace only the concierges list (and its buttons), so a setup link shown elsewhere on the page is never wiped.
+async function cadRefreshPeople(hotelId, gen) {
+  const d = await cadLoad();
+  if (gen !== renderGen || d.error) return;
+  const h = d.hotels.find((x) => x.id === hotelId);
+  const list = document.querySelector("#cad-people");
+  if (!h || !list) return;
+  list.innerHTML = h.concierges.length ? h.concierges.map(cadPersonHtml).join("") : `<p class="sub">No concierges yet.</p>`;
+  const head = list.previousElementSibling;
+  if (head && head.tagName === "H2") head.textContent = `Concierges (${h.concierges.length})`;
+  cadWirePeople(document.querySelector("#cad"), hotelId);
+}
+
+function cadShowInviteLink(result, who) {
+  const panel = document.querySelector("#cad-invite-link");
+  if (!panel) return;
+  cadShowLink(panel, result, "");
+  panel.scrollIntoView({ block: "center" });
+}
+
+function cadShowDuplicate(data, hotelId) {
+  const panel = document.querySelector("#cad-dup");
+  if (!panel) return;
+  const ex = data.existing;
+  panel.hidden = false;
+  if (!ex) { panel.innerHTML = ""; return; }
+  const here = ex.sameHotel;
+  panel.innerHTML = `<div class="note cad-dup">${esc(ex.name)} is already ${ex.status === "invited" ? "invited" : ex.status === "active" ? "a concierge" : "deactivated"} ${here ? "at this hotel" : "at another hotel"}.
+    ${ex.status === "deactivated" ? "Reactivate them in the list." : `<div class="pend-actions cad-actions"><button class="btn" type="button" data-cad-dup-new="${esc(ex.id)}">${ex.status === "invited" ? "New link" : "Password reset link"}</button><button class="btn ghost" type="button" data-cad-dup-show="${esc(ex.id)}" data-hotel="${esc(ex.hotelId)}">Show ${here ? "them in the list" : "their hotel"}</button></div>`}</div>`;
+  const nb = panel.querySelector("[data-cad-dup-new]");
+  if (nb) nb.onclick = () => busy(nb, async () => {
+    const r = await api("/api/concierge-admin/concierges/" + ex.id + "/invite", { method: "POST", body: {} });
+    if (!r.data.ok) return cadMsg(document.querySelector("#cad-invite-msg"), r.data.error || "Could not make a new link.", false);
+    panel.hidden = true;
+    cadShowInviteLink({ ...r.data, who: ex.name + (r.data.reset ? " (password reset link)" : "") }, "");
+  });
+  const sb = panel.querySelector("[data-cad-dup-show]");
+  if (sb) sb.onclick = () => {
+    if (!here) { location.hash = "#/concierge-admin/" + ex.hotelId; return; }
+    const card = document.querySelector(`[data-cad-person="${ex.id}"]`);
+    if (card) { card.scrollIntoView({ block: "center" }); card.classList.add("cad-flash"); setTimeout(() => card.classList.remove("cad-flash"), 2500); }
+  };
+}
+
+
+// Buttons on each concierge card. New link shows the link in the panel under the invite form (always on screen flow),
+// so it is never lost when the list refreshes.
+function cadWirePeople(box, hotelId) {
+  box.querySelectorAll("[data-cad-invite]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadInvite;
+    const mail = box.querySelector(`[data-cad-mail="${id}"]`);
+    const m = box.querySelector(`[data-cad-msg="${id}"]`);
+    cadMsg(m, "");
+    const r = await api("/api/concierge-admin/concierges/" + id + "/invite", { method: "POST", body: { sendEmail: !!(mail && mail.checked) } });
+    if (!r.data.ok) return cadMsg(m, r.data.error || "Could not make a new link.", false);
+    const card = b.closest(".cad-person");
+    const who = card ? (card.querySelector(".title") || {}).textContent || "" : "";
+    cadShowInviteLink({ ...r.data, who: `${r.data.reset ? "Password reset link" : "New link"} for ${who}` }, "");
+  }); });
+  box.querySelectorAll("[data-cad-cancel]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadCancel;
+    if (!confirm("Cancel this invite? The setup link stops working.")) return;
+    const r = await api("/api/concierge-admin/concierges/" + id + "/cancel", { method: "POST", body: {} });
+    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not cancel.", false);
+    await cadRefreshPeople(hotelId, renderGen);
+  }); });
+  box.querySelectorAll("[data-cad-status]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadStatus;
+    if (b.dataset.to === "deactivated" && !confirm("Deactivate this concierge? They are signed out and cannot sign in until you reactivate them.")) return;
+    const r = await api("/api/concierge-admin/concierges/" + id + "/status", { method: "POST", body: { status: b.dataset.to } });
+    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not change that.", false);
+    await cadRefreshPeople(hotelId, renderGen);
+  }); });
+}
 function cadHotelView(box, d, hotelId, gen) {
   const h = d.hotels.find((x) => x.id === hotelId);
   if (!h) { box.innerHTML = `<p class="sub">Hotel not found.</p><a class="btn full" href="#/concierge-admin">Back to hotels</a>`; return; }
@@ -163,7 +237,9 @@ function cadHotelView(box, d, hotelId, gen) {
         ${d.email.ready ? `<label class="check"><input type="checkbox" id="cad-send" checked> Email the setup link now</label>${d.email.testSender ? `<p class="sub">Email is using Resend's test sender, which may only reach the Nudge account owner. Copy or share the link if it does not arrive.</p>` : ""}` : `<p class="sub">Email is not set up. After you create the invite, copy the link or share it from your phone.</p>`}
         <p class="err" id="cad-invite-msg" role="alert"></p>
         <button class="btn full" type="submit"${h.status === "active" ? "" : " disabled"}>Create invite</button>
-      </form></section>
+      </form>
+      <div id="cad-invite-link" hidden></div>
+      <div id="cad-dup" hidden></div></section>
     <h2>Concierges (${h.concierges.length})</h2>
     <div id="cad-people">${h.concierges.length ? h.concierges.map(cadPersonHtml).join("") : `<p class="sub">No concierges yet.</p>`}</div>
     <section class="card"><h2>Commission records</h2>
@@ -195,40 +271,26 @@ function cadHotelView(box, d, hotelId, gen) {
     return busy(inviteForm.querySelector("button[type=submit]"), async () => {
       const m = box.querySelector("#cad-invite-msg");
       cadMsg(m, "");
+      const dup = box.querySelector("#cad-dup");
+      if (dup) dup.hidden = true;
       const send = box.querySelector("#cad-send");
       const first = box.querySelector("#cad-first").value.trim();
+      const initial = box.querySelector("#cad-initial").value.trim();
       const r = await api("/api/concierge-admin/hotels/" + hotelId + "/concierges", { method: "POST", body: {
-        firstName: first, lastInitial: box.querySelector("#cad-initial").value.trim(), email: box.querySelector("#cad-email").value.trim(), sendEmail: !!(send && send.checked),
+        firstName: first, lastInitial: initial, email: box.querySelector("#cad-email").value.trim(), sendEmail: !!(send && send.checked),
       } });
-      if (!r.data.ok) return cadMsg(m, r.data.error || "Could not create the invite.", false);
+      if (!r.data.ok) {
+        cadMsg(m, r.data.error || "Could not create the invite.", false);
+        if (r.status === 409 && r.data.existing) cadShowDuplicate(r.data, hotelId);
+        return;
+      }
       const res = r.data;
-      await reload();
-      const host = document.querySelector(`[data-cad-link="${res.concierge.id}"]`);
-      if (host) { cadShowLink(host, res, first); host.scrollIntoView({ block: "center" }); }
+      // Show the link first, in a panel right under the invite form, then refresh only the list below it.
+      cadShowInviteLink({ ...res, who: `Invite for ${res.concierge.name}` }, "");
+      inviteForm.reset();
+      await cadRefreshPeople(hotelId, gen);
     });
   };
-  box.querySelectorAll("[data-cad-invite]").forEach((b) => { b.onclick = () => busy(b, async () => {
-    const id = b.dataset.cadInvite;
-    const mail = box.querySelector(`[data-cad-mail="${id}"]`);
-    const m = box.querySelector(`[data-cad-msg="${id}"]`);
-    cadMsg(m, "");
-    const r = await api("/api/concierge-admin/concierges/" + id + "/invite", { method: "POST", body: { sendEmail: !!(mail && mail.checked) } });
-    if (!r.data.ok) return cadMsg(m, r.data.error || "Could not make a new link.", false);
-    cadShowLink(box.querySelector(`[data-cad-link="${id}"]`), r.data, "");
-  }); });
-  box.querySelectorAll("[data-cad-cancel]").forEach((b) => { b.onclick = () => busy(b, async () => {
-    const id = b.dataset.cadCancel;
-    if (!confirm("Cancel this invite? The setup link stops working.")) return;
-    const r = await api("/api/concierge-admin/concierges/" + id + "/cancel", { method: "POST", body: {} });
-    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not cancel.", false);
-    await reload();
-  }); });
-  box.querySelectorAll("[data-cad-status]").forEach((b) => { b.onclick = () => busy(b, async () => {
-    const id = b.dataset.cadStatus;
-    if (b.dataset.to === "deactivated" && !confirm("Deactivate this concierge? They are signed out and cannot sign in until you reactivate them.")) return;
-    const r = await api("/api/concierge-admin/concierges/" + id + "/status", { method: "POST", body: { status: b.dataset.to } });
-    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not change that.", false);
-    await reload();
-  }); });
+  cadWirePeople(box, hotelId);
   cadRecent(box.querySelector("#cad-recent"), hotelId);
 }
