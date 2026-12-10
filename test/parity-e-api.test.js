@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { unstable_dev } from "wrangler";
-import { b64urlDecode, b64urlEncode, decryptPayload } from "../app/push.js";
+import { b64urlEncode, decryptPayload } from "../app/push.js";
 
 const ADMIN = "test-admin-token";
 
