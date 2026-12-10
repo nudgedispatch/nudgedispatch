@@ -80,16 +80,15 @@ try {
     const shot = (name) => page.screenshot({ path: join(out, `w${width}-${name}.png`), fullPage: true });
     const emailBase = `w${width}`;
 
-    // Entry point: More > Admin card.
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    // Entry point: More > Admin tab > Admin card.
+    await page.goto(base + "/#/settings/admin", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#cad-entry a", { timeout: 15000 });
     await page.locator("#cad-entry").scrollIntoViewIfNeeded();
     await noSide(`${width}px More`);
     await shot("1-more-admin-card");
     await page.click("#cad-entry a");
     await page.waitForSelector("#cad-add", { timeout: 15000 });
-    // The More page has older inline style="" attributes (e.g. the QR link) that the CSP blocks; pre-existing, not from this change.
-    csp.length = 0;
+    // The old inline style="" attributes on the More page were moved to CSS classes, so CSP errors there count too.
     assert.equal(await page.textContent("h1"), "Concierge admin");
     await noSide(`${width}px list`);
     await shot("2-hotels");

@@ -113,7 +113,7 @@ try {
     const page = await ctx.newPage();
     page.on("dialog", (d) => d.accept());
     const shot = shooter(page, width);
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/concierge", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#cb-card:not([hidden]) #cb-accept", { timeout: 10000 });
     await page.locator("#cb-card").scrollIntoViewIfNeeded();
     await noSideScroll(page, `${width}px owner card`); await shot("owner-1-card");
@@ -249,7 +249,7 @@ try {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block", userAgent: ua });
     await ctx.addCookies([{ name: "nudge_session", value: ownerSession.cookie.slice(ownerSession.cookie.indexOf("=") + 1), url: base }]);
     const page = await ctx.newPage();
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/concierge", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#cb-owed h3", { timeout: 10000 });
     assert.match(await page.textContent("#cb-owed"), /Maya T\./);
     await page.locator("#cb-owed").scrollIntoViewIfNeeded();

@@ -70,7 +70,7 @@ try {
       assert.ok(w.doc <= w.win + 1 && w.body <= w.win + 1, `${width}px ${name}: sideways scroll (${JSON.stringify(w)})`);
     };
 
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/account", { waitUntil: "domcontentloaded" });
     await page.reload({ waitUntil: "domcontentloaded" });
     // Owner booking alerts card (wording for owners, not drivers).
     await page.waitForFunction(() => /booking alerts|booking request/i.test(document.querySelector("#alerts-top")?.textContent || "") || /booking alerts|booking request/i.test(document.querySelector("#alerts")?.textContent || ""), null, { timeout: 10000 });
@@ -118,7 +118,7 @@ try {
     await ctx.addCookies([{ name: "nudge_session", value: session.cookie.slice(session.cookie.indexOf("=") + 1), url: base }]);
     const page = await ctx.newPage();
     page.on("dialog", (d) => d.accept());
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/account", { waitUntil: "domcontentloaded" });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector("#cal-card:not([hidden])", { timeout: 10000 });
     await page.click((await page.$("#cal-new")) ? "#cal-new" : "#cal-on");

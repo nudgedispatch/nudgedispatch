@@ -118,7 +118,7 @@ try {
     await noSideScroll(page, "invoice"); await shot("2-invoice");
 
     // ---- More: review link ----
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/business", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#reviewUrl", { timeout: 10000 });
     await page.fill("#reviewUrl", "http://not-secure.example/x");
     await page.click("#f button[type=submit]");

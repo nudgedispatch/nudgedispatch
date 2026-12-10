@@ -83,7 +83,7 @@ try {
       const w = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }));
       assert.ok(w.doc <= w.win + 1, `${label}: sideways scroll ${JSON.stringify(w)}`);
     };
-    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(base + "/#/settings/concierge", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#cb-card:not([hidden]) #cb-base", { timeout: 15000 });
     await page.locator("#cb-base").scrollIntoViewIfNeeded();
     // Type "Alpharetta": suggestions appear from the owner places route; pick "Alpharetta, GA, USA".
@@ -121,7 +121,8 @@ try {
     assert.match(await page.textContent("#cb-msg"), /Hotels nearby can send you rides/, `${width}px typed city save`);
 
     assert.deepEqual(errors, [], `${width}px page errors`);
-    // The More page has older inline style="" attributes (e.g. the QR link) that the CSP blocks; pre-existing, not from this change.
+    // No inline style="" attributes left on the More page, so the CSP (style-src 'self') blocks nothing.
+    assert.deepEqual(csp, [], `${width}px CSP violations on More`);
     await ctx.close();
   }
   assert.ok(hits.includes("/maps/api/geocode/json") && hits.includes("/api/places/details"), "Google tried, proxy details used");
