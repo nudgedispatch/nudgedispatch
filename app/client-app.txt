@@ -825,7 +825,7 @@ function wireDeleteSelected(list, gen) {
     card.className = "card";
     card.id = "del-rides-confirm";
     card.innerHTML = `<div class="title">Delete ${n} selected declined or cancelled ride${n === 1 ? "" : "s"}?</div>
-      <div class="sub">This can't be undone. Rides with an invoice, payment or trip-log entries are kept.</div>
+      <div class="sub">This can't be undone. Rides with an invoice, payment, PayPal record or trip-log entries are kept.</div>
       <div class="pend-actions"><button class="btn danger" type="button" id="del-rides-yes">Delete</button><button class="btn ghost" type="button" id="del-rides-no">Never mind</button></div>`;
     box.appendChild(card);
     card.querySelector("#del-rides-no").onclick = dropConfirm;
@@ -848,8 +848,10 @@ function wireDeleteSelected(list, gen) {
       let msg = deleted ? `Deleted ${deleted} ride${deleted === 1 ? "" : "s"}.` : "No rides were deleted.";
       const keptN = kept.filter((k) => k.reason === "invoice_or_payment").length;
       const tripN = kept.filter((k) => k.reason === "trip_log").length;
-      const otherN = rejected.length + kept.length - keptN - tripN;
+      const ppN = kept.filter((k) => k.reason === "paypal").length;
+      const otherN = rejected.length + kept.length - keptN - tripN - ppN;
       if (keptN) msg += ` ${keptN} with an invoice or payment ${keptN === 1 ? "was" : "were"} kept.`;
+      if (ppN) msg += ` ${ppN} with a PayPal invoice or PayPal payment record ${ppN === 1 ? "was" : "were"} kept. Nothing was changed in PayPal.`;
       if (tripN) msg += ` ${tripN} with trip-log entries ${tripN === 1 ? "was" : "were"} kept.`;
       if (otherN) msg += ` ${otherN} ${otherN === 1 ? "was" : "were"} not declined or cancelled, or no longer there.`;
       state.ridesNotice = msg;

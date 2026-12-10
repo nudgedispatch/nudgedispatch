@@ -44,7 +44,8 @@ async function sql(persistTo, text) {
   const file = join(persistTo, "q-" + Date.now() + "-" + Math.random().toString(16).slice(2) + ".sql");
   await writeFile(file, text);
   const out = await run(["wrangler", "d1", "execute", "nudge-app-local", "--local", "--persist-to", persistTo, "--file", file, "--json"]);
-  return JSON.parse(out.slice(out.indexOf("[")))[0].results;
+  const all = JSON.parse(out.slice(out.indexOf("[")));
+  return all.length > 1 ? all.map((r) => r.results) : all[0].results;
 }
 async function openOwner(worker, email, companyName) {
   const invite = await call(worker, "/api/admin/invites", { method: "POST", session: { admin: true }, body: { email, companyName, accountKind: "fleet" } });
@@ -185,8 +186,58 @@ test("delete selected rides: declined + cancelled, owner only, company scoped, f
     assert.equal(plain.status, 200, JSON.stringify(plain.data));
     assert.equal(plain.data.deleted, 1, JSON.stringify(plain.data));
     assert.ok(!(await listIds(worker, A.session)).includes(plainDeclined));
+
+    // ---- PayPal records: skipped and reported, and nothing in PayPal/Stripe is touched ----
+    // Cancelled ride whose Nudge invoice is still "unpaid" locally but has a PayPal invoice + PayPal status.
+    const ppCancelled = await newRide(worker, A.session, clientA, 9);
+    await cancelRide(worker, A.session, ppCancelled);
+    // Declined request with only a PayPal webhook event recorded against its invoice's PayPal id.
+    const ppDeclined = await declinedRequest(worker, A, "404-555-0204", 10);
+    // Cancelled ride with a PayPal invoice that was sent (paypal_sent_at) but no status yet.
+    const ppSent = await newRide(worker, A.session, clientA, 11);
+    await cancelRide(worker, A.session, ppSent);
+    const t2 = Date.now();
+    await sql(persistTo, `
+      INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, trip_json, created_at, paypal_invoice_id, paypal_status)
+        VALUES ('inv-pp-1', '${companyA}', '${ppCancelled}', 'INV-PP1', 14500, '2026-12-01', 'x', 'Sample Rider', '{}', ${t2}, 'INV2-PP-AAA', 'SENT');
+      INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, trip_json, created_at, paypal_invoice_id)
+        VALUES ('inv-pp-2', '${companyA}', '${ppDeclined}', 'INV-PP2', 14500, '2026-12-01', 'x', 'Test Rider', '{}', ${t2}, 'INV2-PP-BBB');
+      INSERT INTO paypal_events (id, event_type, resource_id, company_id, result, received_at)
+        VALUES ('WH-PP-BBB', 'INVOICING.INVOICE.PAID', 'INV2-PP-BBB', '${companyA}', 'paid', ${t2});
+      INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, trip_json, created_at, paypal_invoice_id, paypal_sent_at)
+        VALUES ('inv-pp-3', '${companyA}', '${ppSent}', 'INV-PP3', 14500, '2026-12-01', 'x', 'Sample Rider', '{}', ${t2}, 'INV2-PP-CCC', ${t2});
+    `);
+    const ppBefore = await sql(persistTo, `SELECT id, ride_id, paypal_invoice_id, paypal_status, paypal_sent_at FROM invoices WHERE id LIKE 'inv-pp-%' ORDER BY id;
+      SELECT id, event_type, resource_id, result FROM paypal_events ORDER BY id;`);
+    const ppRes = await del(worker, A.session, [ppCancelled, ppDeclined, ppSent]);
+    assert.equal(ppRes.status, 200, JSON.stringify(ppRes.data));
+    assert.equal(ppRes.data.deleted, 0, JSON.stringify(ppRes.data));
+    assert.deepEqual(ppRes.data.skippedIds.map((k) => [k.id, k.reason]).sort(), [[ppCancelled, "paypal"], [ppDeclined, "paypal"], [ppSent, "paypal"]].sort());
+    const stillThere = await listIds(worker, A.session);
+    for (const id of [ppCancelled, ppDeclined, ppSent]) assert.ok(stillThere.includes(id), "PayPal ride kept " + id);
+    const ppAfter = await sql(persistTo, `SELECT id, ride_id, paypal_invoice_id, paypal_status, paypal_sent_at FROM invoices WHERE id LIKE 'inv-pp-%' ORDER BY id;
+      SELECT id, event_type, resource_id, result FROM paypal_events ORDER BY id;`);
+    assert.deepEqual(ppAfter, ppBefore, "PayPal invoice and event rows unchanged");
+    assert.equal(ppBefore.length, 2, "invoices + paypal_events result sets");
+    assert.equal(ppBefore[0].length, 3);
+    assert.equal(ppBefore[1].length, 1);
+    assert.equal(ppBefore[0].find((i) => i.id === "inv-pp-1").paypal_status, "SENT");
   } finally {
     if (worker) await worker.stop();
     await rm(persistTo, { recursive: true, force: true });
   }
+});
+
+test("delete selected rides: the delete code never calls PayPal or Stripe", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../app/index.js", import.meta.url), "utf8");
+  const start = src.indexOf("async function deleteSelectedRides(");
+  const end = src.indexOf("__name(deleteSelectedRides", start);
+  assert.ok(start > 0 && end > start);
+  const fn = src.slice(start, end);
+  const code = fn.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
+  assert.doesNotMatch(code, /\bfetch\s*\(|\bstripe\s*\(|\bpaypal[A-Za-z]*\s*\(|verifyWebhook|applyPayPalStatus|api\.paypal\.com|api\.stripe\.com/i);
+  // Every statement in the delete is a D1 statement.
+  const sqls = fn.match(/env\.DB\.(prepare|batch)/g) || [];
+  assert.ok(sqls.length >= 2);
 });

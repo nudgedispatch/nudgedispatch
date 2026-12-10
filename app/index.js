@@ -4622,7 +4622,12 @@ __name(listRides, "listRides");
 // Booking-page requests are rides rows, so a declined request is covered by the same rule; the legacy
 // ride_requests table is not read or written by the app.
 // Never deleted: completed rides (the only rides counted toward the 15-ride trial), open requests, scheduled rides,
-// and anything with a financial record (payment invoiced/paid, or an invoice row, PayPal invoice included).
+// Never deleted (Jesse, 10:03 PM: "Make sure holds on payments through PayPal are not affected"): anything with a
+// financial or payment-hold record. That is payment invoiced/paid, any invoice row, a PayPal invoice id or PayPal
+// status on the invoice, or a PayPal webhook event for that invoice. Nudge stores no PayPal orders/authorizations and
+// no Stripe card holds per ride (Stripe is only the company's own Nudge subscription), so there is nothing else to check.
+// This delete only touches D1. It never calls PayPal or Stripe, so no hold, authorization or invoice is voided,
+// cancelled or released.
 // Never deleted either: rides with trip-log entries. ride_trip_log is append-only (a trigger blocks DELETE) and
 // references rides(id), so such a ride cannot be removed without a migration. Declined requests are never started,
 // so test rides do not have trip-log entries.
@@ -4630,7 +4635,12 @@ __name(listRides, "listRides");
 // schedule occurrences and text-message log rows keep their row with ride_id cleared, so a confirmed regular-schedule
 // date is not offered again and the monthly text count does not change. No migration needed.
 var DELETE_RIDES_MAX = 50;
-var RIDE_DELETE_FINANCIAL_SQL = "(r.payment IN ('invoiced', 'paid') OR EXISTS (SELECT 1 FROM invoices i WHERE i.company_id = r.company_id AND i.ride_id = r.id))";
+var RIDE_DELETE_PAYPAL_SQL = `(EXISTS (
+    SELECT 1 FROM invoices i WHERE i.company_id = r.company_id AND i.ride_id = r.id
+      AND (IFNULL(i.paypal_invoice_id, '') <> '' OR IFNULL(i.paypal_status, '') <> '' OR IFNULL(i.paypal_sent_at, 0) <> 0
+        OR EXISTS (SELECT 1 FROM paypal_events pe WHERE IFNULL(i.paypal_invoice_id, '') <> '' AND pe.resource_id = i.paypal_invoice_id))
+  ))`;
+var RIDE_DELETE_FINANCIAL_SQL = "(r.payment IN ('invoiced', 'paid') OR EXISTS (SELECT 1 FROM invoices i WHERE i.company_id = r.company_id AND i.ride_id = r.id) OR " + RIDE_DELETE_PAYPAL_SQL + ")";
 var RIDE_DELETE_STATUS_SQL = "r.status <> 'completed' AND (r.approval = 'declined' OR (r.status = 'cancelled' AND r.approval <> 'requested'))";
 var RIDE_DELETE_TRIP_LOG_SQL = "EXISTS (SELECT 1 FROM ride_trip_log t WHERE t.company_id = r.company_id AND t.ride_id = r.id)";
 var RIDE_DELETE_ELIGIBLE_SQL = RIDE_DELETE_STATUS_SQL + " AND NOT " + RIDE_DELETE_FINANCIAL_SQL + " AND NOT " + RIDE_DELETE_TRIP_LOG_SQL;
@@ -4658,7 +4668,7 @@ async function deleteSelectedRides(request, env) {
   if (ids.length > DELETE_RIDES_MAX) return fail(400, "Delete up to " + DELETE_RIDES_MAX + " rides at a time.");
   const ph = ids.map(() => "?").join(",");
   const selectRows = /* @__PURE__ */ __name((tripLog) => env.DB.prepare(
-    `SELECT r.id, r.status, r.approval, r.payment, ${RIDE_DELETE_FINANCIAL_SQL} AS financial, ${tripLog ? RIDE_DELETE_TRIP_LOG_SQL : "0"} AS trip_log
+    `SELECT r.id, r.status, r.approval, r.payment, ${RIDE_DELETE_FINANCIAL_SQL} AS financial, ${RIDE_DELETE_PAYPAL_SQL} AS paypal, ${tripLog ? RIDE_DELETE_TRIP_LOG_SQL : "0"} AS trip_log
      FROM rides r WHERE r.company_id = ? AND r.id IN (${ph})`
   ).bind(user.companyId, ...ids).all(), "selectRows");
   let hasTripLogTable = true;
@@ -4680,6 +4690,7 @@ async function deleteSelectedRides(request, env) {
     if (!r) { rejected.push({ id, reason: "not_found" }); continue; }
     const closed = r.status !== "completed" && (r.approval === "declined" || (r.status === "cancelled" && r.approval !== "requested"));
     if (!closed) { rejected.push({ id, reason: "not_declined_or_cancelled", status: displayRideStatus(r) }); continue; }
+    if (Number(r.paypal)) { skippedIds.push({ id, reason: "paypal" }); continue; }
     if (Number(r.financial)) { skippedIds.push({ id, reason: "invoice_or_payment" }); continue; }
     if (Number(r.trip_log)) { skippedIds.push({ id, reason: "trip_log" }); continue; }
     eligible.push(id);
