@@ -3224,6 +3224,21 @@ async function completeSignup(request, env) {
   }
 }
 __name(completeSignup, "completeSignup");
+// Concierge booking (migration 0030). See app/concierge-api.js.
+async function cbCompanyOpen(env, companyId) {
+  const row = await env.DB.prepare(`SELECT ${await trialCols(env)}, c.status, c.stripe_customer_id, c.billing_past_due_at, c.billing_last_paid_at, c.billing_event_at, c.billing_updated_at FROM companies c WHERE c.id = ?`).bind(companyId).first();
+  if (!row || row.status !== "active") return false;
+  if (billingAccess(row, Date.now()).locked) return false;
+  // Same rule as the booking page, without side effects: a trial that has ended takes no new bookings.
+  const t = trialState(row, await completedRides(env, companyId), Date.now());
+  return !(t && t.open === false);
+}
+__name(cbCompanyOpen, "cbCompanyOpen");
+const CB_DEPS = {
+  json, fail, isResponse, readJson, str, normEmail, readCookie, sha256Hex, safeEqual, randomToken, hashPassword, verifyPassword, dummyVerify,
+  passwordProblem, loginLocked, noteFailure, clearFailures, PASSWORD_KDF, requireAdmin, writeAudit, authed, ownerOnly, routingProvider, limitHit,
+  cbCompanyOpen
+};
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
   const url = new URL(request.url);
@@ -3250,6 +3265,19 @@ async function handleApi(request, env) {
   }
   if (method !== "GET" && method !== "HEAD" && !clientHeader(request)) return fail(403, "Blocked.");
   try {
+    // Concierge booking (migration 0030): concierge routes use their own session (cookie nudge_cb), never nudge_session.
+    if (path === "/api/concierge/status" && method === "GET") return cbStatus(request, env, CB_DEPS);
+    if (path === "/api/concierge/login" && method === "POST") return cbLogin(request, env, CB_DEPS);
+    if (path === "/api/concierge/logout" && method === "POST") return cbLogout(request, env, CB_DEPS);
+    if (path === "/api/concierge/setup" && method === "POST") return cbSetup(request, env, CB_DEPS);
+    if (path === "/api/concierge/me" && method === "GET") return cbMe(request, env, CB_DEPS);
+    if (path === "/api/admin/concierge/hotels" && method === "POST") return adminCbHotel(request, env, CB_DEPS);
+    if (path === "/api/admin/concierge/concierges" && method === "POST") return adminCbConcierge(request, env, CB_DEPS);
+    const adminCbStatusMatch = /^\/api\/admin\/concierge\/concierges\/([0-9a-f-]{36})\/status$/.exec(path);
+    if (adminCbStatusMatch && method === "POST") return adminCbConciergeStatus(request, env, CB_DEPS, adminCbStatusMatch[1]);
+    if (path === "/api/admin/concierge/settings" && (method === "GET" || method === "PUT")) return adminCbSettings(request, env, CB_DEPS);
+    if (path === "/api/concierge-network" && method === "GET") return getCbNetwork(request, env, CB_DEPS);
+    if (path === "/api/concierge-network" && method === "PUT") return putCbNetwork(request, env, CB_DEPS);
     if (path === "/api/admin/invites" && method === "POST") return adminInvite(request, env);
     if (path === "/api/admin/resets" && method === "POST") return adminReset(request, env);
     if (path === "/api/admin/promote-platform-admin" && method === "POST") return adminPromote(request, env);
@@ -7398,6 +7426,7 @@ import indexHtml from "./index.html";
 import appCss from "./app.css";
 import appJsMain from "./client-app.txt";
 import tripReportJs from "./client-trip-report.txt";
+import conciergeOwnerJs from "./client-concierge-owner.txt";
 import signupHtml from "./signup.html";
 import signupJs from "./client-signup.txt";
 import swJs from "./client-sw.txt";
@@ -7454,6 +7483,11 @@ import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";
 import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS_PRICE_MESSAGE } from "./stops.js";
+import { cbReady, cbStatus, cbLogin, cbLogout, cbMe, cbSetup, adminCbHotel, adminCbConcierge, adminCbConciergeStatus, adminCbSettings, getCbNetwork, putCbNetwork } from "./concierge-api.js";
+import conciergeHtml from "./concierge.html";
+import conciergeJs from "./client-concierge.txt";
+import conciergeCss from "./concierge.css";
+import conciergeManifest from "./concierge.webmanifest";
 import { snapshotRide, recordRideStep, tripReport, tripReportExport, dutyMine, dutyTap, dutyCorrect } from "./trip-report-api.js";
 import { driverAssignBlock, myDocs, uploadMyDoc, docFile, ownerDocs, ownerDocsBadge, reviewDoc, setDocsRequired, platformDocs, platformCompanyDocs, platformDocFile, platformDocAudit, getTripLog, postTripLog, platformTripLog, logProgress } from "./driver-docs-api.js";
 import { flightProvider, fetchFlightSnapshot, flightAlerts, flightRules, normalizeFlight, shouldWatch } from "./flight-alerts.js";
@@ -7463,7 +7497,8 @@ var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cl
 // from being recolored by Samsung Internet "dark sites" (see client-book-canvas.txt).
 const bookJs = bookJsMain + "\n;\n" + bookCanvasJs;
 // The page script plus the trip report screens (client-trip-report.txt), served together as /app.js.
-const appJs = appJsMain + "\n;\n" + tripReportJs;
+// ...plus the concierge network card and concierge requests (client-concierge-owner.txt).
+const appJs = appJsMain + "\n;\n" + tripReportJs + "\n;\n" + conciergeOwnerJs;
 var FILES = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
@@ -7488,7 +7523,12 @@ var FILES = {
   "/book-qr.js": { body: bookQrJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/book-qr.css": { body: bookQrCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/receipt.js": { body: receiptJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
-  "/signup.js": { body: signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" }
+  "/signup.js": { body: signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  // Concierge app (one shared app with its own sign-in). Same strict CSP as the owner app.
+  "/concierge": { body: conciergeHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
+  "/concierge.js": { body: conciergeJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/concierge.css": { body: conciergeCss, type: "text/css; charset=utf-8", cache: "no-cache" },
+  "/concierge.webmanifest": { body: conciergeManifest, type: "application/manifest+json", cache: "public, max-age=300" }
 };
 function assetTag(s) {
   let h = 0;

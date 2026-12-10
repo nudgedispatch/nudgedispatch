@@ -1,0 +1,182 @@
+// Nudge concierge app (/concierge/). Hotel front-desk concierges book a guest's ride with a Nudge company.
+// Own sign-in (cookie nudge_cb), separate from company owners and drivers. Strict CSP: no inline script or style.
+"use strict";
+const cb = { me: null, gen: 0, trip: null, search: null, timers: [] };
+const PEOPLE_KEY = "nudge_cb_people";
+
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function money(cents) {
+  if (cents == null) return "";
+  const n = Number(cents) / 100;
+  return "$" + (Number.isInteger(n) ? n.toFixed(0) : n.toFixed(2));
+}
+async function api(path, options = {}) {
+  const headers = { "x-nudge-client": "1" };
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  if (cb.me && cb.me.csrf && options.method && options.method !== "GET") headers["x-csrf-token"] = cb.me.csrf;
+  let res;
+  try {
+    res = await fetch(path, { method: options.method || "GET", headers, credentials: "same-origin", body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  } catch {
+    return { status: 0, data: { ok: false, error: "No connection. Check the internet and try again." } };
+  }
+  let data;
+  try { data = await res.json(); } catch { data = { ok: false, error: "Something went wrong." }; }
+  if (res.status === 401 && cb.me && !options.quiet) { cb.me = null; paintChrome(); location.hash = "#/signin"; }
+  return { status: res.status, data };
+}
+function view(html) {
+  const v = document.querySelector("#view");
+  v.innerHTML = html;
+  return v;
+}
+function clearTimers() {
+  for (const t of cb.timers) clearInterval(t);
+  cb.timers = [];
+}
+function showError(box, message) {
+  const el = typeof box === "string" ? document.querySelector(box) : box;
+  if (el) el.textContent = message || "";
+}
+
+// Recent people on this device for "Switch person" (names and emails only, never passwords).
+function people() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PEOPLE_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((p) => p && typeof p.email === "string").slice(0, 8) : [];
+  } catch { return []; }
+}
+function rememberPerson(me) {
+  try {
+    const list = people().filter((p) => p.email !== me.concierge.email);
+    list.unshift({ email: me.concierge.email, name: me.concierge.short, hotel: me.hotel.name });
+    localStorage.setItem(PEOPLE_KEY, JSON.stringify(list.slice(0, 8)));
+  } catch { /* private mode: the list is just empty */ }
+}
+function forgetPerson(email) {
+  try { localStorage.setItem(PEOPLE_KEY, JSON.stringify(people().filter((p) => p.email !== email))); } catch { /* ignore */ }
+}
+
+function paintChrome() {
+  const signed = !!cb.me;
+  document.querySelector("#tabs").classList.toggle("hidden", !signed);
+  document.querySelector("#cb-switch").classList.toggle("hidden", !signed);
+  document.querySelector("#cb-who").textContent = signed ? cb.me.concierge.short + " · " + cb.me.hotel.name : "Concierge booking";
+  const hash = location.hash || "#/today";
+  for (const b of document.querySelectorAll("#tabs [data-go]")) b.classList.toggle("on", hash.startsWith(b.dataset.go));
+}
+
+async function switchPerson() {
+  if (cb.me) await api("/api/concierge/logout", { method: "POST", body: {}, quiet: true });
+  cb.me = null;
+  cb.trip = null;
+  cb.search = null;
+  paintChrome();
+  location.hash = "#/signin";
+  route();
+}
+
+function renderSignin(notReady) {
+  const list = people();
+  const v = view(`<section class="login cb-wrap">
+    <img class="login-mark" src="/icons/icon-192.png" alt="">
+    <h1>Concierge sign-in</h1>
+    <p class="muted">Each concierge signs in as themselves, so every booking is credited to the right person.</p>
+    ${notReady ? `<p class="note">Concierge booking is not open yet. Ask your Nudge Dispatch contact.</p>` : ""}
+    ${list.length ? `<div class="cb-people" id="people"><p class="cb-sub">Recent people on this desk</p>${list.map((p) => `<button type="button" class="btn ghost full" data-email="${esc(p.email)}">${esc(p.name)} · ${esc(p.hotel)}</button>`).join("")}</div>` : ""}
+    <form class="fields" id="f" novalidate>
+      <label>Email<input id="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+      <p class="err" id="err" role="alert"></p>
+      <button class="btn full" type="submit">Sign in</button>
+    </form>
+  </section>`);
+  const peopleBox = v.querySelector("#people");
+  if (peopleBox) peopleBox.onclick = (e) => {
+    const b = e.target.closest("[data-email]");
+    if (!b) return;
+    v.querySelector("#email").value = b.dataset.email;
+    v.querySelector("#password").focus();
+  };
+  v.querySelector("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = v.querySelector("button[type=submit]");
+    btn.disabled = true;
+    const r = await api("/api/concierge/login", { method: "POST", body: { email: v.querySelector("#email").value, password: v.querySelector("#password").value } });
+    btn.disabled = false;
+    if (!r.data.ok) return showError("#err", r.data.error || "Could not sign in.");
+    cb.me = r.data;
+    rememberPerson(cb.me);
+    location.hash = "#/today";
+    route();
+  };
+}
+
+function renderSetup(token) {
+  const v = view(`<section class="login cb-wrap">
+    <h1>Set up your concierge sign-in</h1>
+    <p class="muted">Pick a password for your own concierge account. Use at least 12 characters.</p>
+    <form class="fields" id="f" novalidate>
+      <label>New password<input id="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label class="cb-check"><input id="policy" type="checkbox"> <span>My hotel allows me to accept referral fees from ride companies.</span></label>
+      <p class="err" id="err" role="alert"></p>
+      <button class="btn full" type="submit">Save and sign in</button>
+    </form>
+  </section>`);
+  v.querySelector("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await api("/api/concierge/setup", { method: "POST", body: { token, password: v.querySelector("#password").value, policyConfirmed: v.querySelector("#policy").checked } });
+    if (!r.data.ok) return showError("#err", r.data.error || "Could not save.");
+    cb.me = r.data;
+    rememberPerson(cb.me);
+    history.replaceState(null, "", "/concierge/#/today");
+    route();
+  };
+}
+
+// Screens added by later parts of this file register here: name -> async (gen, arg) => void.
+const SCREENS = {};
+
+SCREENS.today = async function renderToday(gen) {
+  view(`<section class="cb-wrap"><h1>Today</h1>
+    <p class="muted">Rides you booked, by status.</p>
+    <a class="btn full" href="#/new">Book a new ride</a>
+    <div id="list" class="muted">Loading…</div></section>`);
+  if (typeof paintTodayList === "function") return paintTodayList(gen);
+  document.querySelector("#list").innerHTML = `<p class="cb-list-empty">No rides yet.</p>`;
+};
+
+async function route() {
+  const gen = ++cb.gen;
+  clearTimers();
+  const hash = location.hash || "#/today";
+  const setup = /^#\/setup\/([A-Za-z0-9_-]{43})$/.exec(hash);
+  if (setup) { paintChrome(); return renderSetup(setup[1]); }
+  if (!cb.me) {
+    const me = await api("/api/concierge/me", { quiet: true });
+    if (gen !== cb.gen) return;
+    if (me.data.ok) { cb.me = me.data; rememberPerson(cb.me); }
+  }
+  if (!cb.me) {
+    const st = await api("/api/concierge/status", { quiet: true });
+    if (gen !== cb.gen) return;
+    paintChrome();
+    return renderSignin(!st.data.ready);
+  }
+  if (hash === "#/signin") { location.hash = "#/today"; return; }
+  paintChrome();
+  const m = /^#\/([a-z]+)(?:\/([A-Za-z0-9_-]+))?$/.exec(hash);
+  const name = m && SCREENS[m[1]] ? m[1] : "today";
+  window.scrollTo(0, 0);
+  return SCREENS[name](gen, m ? m[2] : "");
+}
+
+document.querySelector("#tabs").onclick = (e) => {
+  const b = e.target.closest("[data-go]");
+  if (b) location.hash = b.dataset.go;
+};
+document.querySelector("#cb-switch").onclick = () => switchPerson();
+window.addEventListener("hashchange", () => route());
+route();

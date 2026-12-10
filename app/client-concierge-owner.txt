@@ -1,0 +1,45 @@
+// ---------- Concierge booking: owner side (migration 0030, app/concierge-api.js) ----------
+// Appended to /app.js. Uses api, esc, setMsg, state, renderGen from client-app.txt.
+
+// More: "Accept concierge bookings". Off by default. Turning it on needs a base address and the commission terms.
+async function loadConciergeCard(gen) {
+  const card = document.querySelector("#cb-card");
+  if (!card) return;
+  const r = await api("/api/concierge-network");
+  if (gen !== undefined && gen !== renderGen) return;
+  if (!r.data.ok) { card.hidden = true; return; }
+  const n = r.data;
+  if (!n.ready) {
+    card.innerHTML = `<h2>Concierge bookings</h2><p class="sub">Hotel concierges near you will be able to send you rides. This needs a database update first. Ask your Nudge Dispatch contact.</p>`;
+    card.hidden = false;
+    return;
+  }
+  const miles = [5, 10, 15, 25, 50];
+  card.innerHTML = `<h2>Concierge bookings</h2>
+    <p class="sub">Hotel front-desk concierges near you can send you rides. Each request lands in Rides as a Concierge request; you accept or decline within ${esc(n.replyMinutes)} minutes. On rides a concierge sends you that are completed, you owe the concierge a commission: ${esc(n.commissionText)}. The guest pays your normal price; the commission comes out of your fare. Nudge records what is owed and never moves money.</p>
+    ${n.allowed ? "" : `<p class="note">Concierge bookings need your booking page to be open. Check your plan or billing first.</p>`}
+    <label class="check"><input type="checkbox" id="cb-accept"${n.acceptBookings ? " checked" : ""}${n.allowed || n.acceptBookings ? "" : " disabled"}> Accept concierge bookings</label>
+    <label class="full">Base address<input id="cb-base" maxlength="200" autocomplete="street-address" placeholder="Where your cars start, e.g. 100 Main St, Alpharetta, GA" value="${esc(n.baseAddress)}"><span class="sub">Used only to measure distance to a hotel's pickup. Concierges see the distance, never the address.</span></label>
+    <label class="full">Service area<select id="cb-miles">${miles.map((m) => `<option value="${m}"${Number(n.serviceMiles) === m ? " selected" : ""}>Up to ${m} miles from my base</option>`).join("")}${miles.includes(Number(n.serviceMiles)) ? "" : `<option value="${esc(n.serviceMiles)}" selected>Up to ${esc(n.serviceMiles)} miles</option>`}</select></label>
+    <label class="check"><input type="checkbox" id="cb-drivers"${n.showDrivers ? " checked" : ""}> Let concierges ask for one of my drivers by name (first name, last initial and vehicle)</label>
+    ${n.acceptBookings ? "" : `<label class="check"><input type="checkbox" id="cb-terms"> I agree to pay concierges the commission above on completed concierge rides.</label>`}
+    <button class="btn full" type="button" id="cb-save">Save concierge settings</button>
+    <p class="err" id="cb-msg"></p>`;
+  card.hidden = false;
+  const msg = card.querySelector("#cb-msg");
+  card.querySelector("#cb-save").onclick = async () => {
+    const terms = card.querySelector("#cb-terms");
+    const body = {
+      acceptBookings: card.querySelector("#cb-accept").checked,
+      baseAddress: card.querySelector("#cb-base").value.trim(),
+      serviceMiles: Number(card.querySelector("#cb-miles").value),
+      showDrivers: card.querySelector("#cb-drivers").checked,
+      acceptTerms: terms ? terms.checked : true,
+    };
+    const d = await api("/api/concierge-network", { method: "PUT", body });
+    if (!d.data.ok) return setMsg(msg, d.data.error || "Could not save.", false);
+    await loadConciergeCard(gen);
+    const again = document.querySelector("#cb-msg");
+    if (again) setMsg(again, d.data.acceptBookings ? "Saved. Hotels nearby can send you rides." : "Saved. Concierge bookings are off.", true);
+  };
+}

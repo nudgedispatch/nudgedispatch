@@ -1,0 +1,137 @@
+#!/usr/bin/env node
+// Concierge booking (phase 1, Dec 10, 2026): journeys on a local Worker with a throwaway D1 and fake map points.
+// Concierge app at 360, 390 and 412px (phone) and 1024px (iPad / desk): sign in, Switch person.
+// Owner app at 360 and 412px: the "Accept concierge bookings" card in More.
+// Fails on any sideways scroll. Never touches a live system.
+// Usage: node scripts/e2e/concierge-journeys.mjs [outDir]   (env: CHROME_PATH)
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { unstable_dev } from "wrangler";
+import { chromium } from "playwright-core";
+
+const root = new URL("../..", import.meta.url).pathname;
+const out = process.argv[2] || join(root, "e2e-artifacts", "concierge");
+mkdirSync(out, { recursive: true });
+const ADMIN = "concierge-e2e-admin-token";
+const OWNER_PASS = "concierge-owner-pass-1";
+const CB_PASS = "concierge-desk-pass-1";
+
+function cookieFrom(res, name) {
+  const lines = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+  return lines.map((l) => l.split(";")[0]).find((p) => p.startsWith(name + "=")) || "";
+}
+async function call(worker, path, { method = "GET", body, session, admin } = {}) {
+  const headers = { "x-nudge-client": "1" };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (session) { headers.cookie = session.cookie; if (method !== "GET") headers["x-csrf-token"] = session.csrf; }
+  if (admin) headers.authorization = "Bearer " + ADMIN;
+  const res = await worker.fetch("http://127.0.0.1" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data, session: cookieFrom(res, "nudge_session"), cb: cookieFrom(res, "nudge_cb") };
+}
+
+const persistTo = mkdtempSync(join(tmpdir(), "nudge-concierge-e2e-"));
+let worker;
+let browser;
+try {
+  await new Promise((resolve, reject) => {
+    const child = spawn("npx", ["wrangler", "d1", "migrations", "apply", "nudge-app-local", "--local", "--persist-to", persistTo], { cwd: root, env: { ...process.env, CI: "1" }, stdio: "ignore" });
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error("migrations exited " + code))));
+  });
+  worker = await unstable_dev("app/index.js", {
+    config: join(root, "wrangler.toml"), local: true, persist: true, persistTo, logLevel: "error",
+    vars: { ADMIN_TOKEN: ADMIN, SMS_MODE: "off", QUOTE_DEV_FAKE_ROUTE: "1", FLIGHT_DATA_PROVIDER: "off" },
+    experimental: { disableExperimentalWarning: true, watch: false, forceLocal: true },
+  });
+  const base = `http://${worker.address}:${worker.port}`;
+  assert.match(base, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/, "local worker only");
+
+  // ---- Seed (fake data): a hotel with two concierges, and a fleet that accepts concierge bookings. ----
+  const hotel = await call(worker, "/api/admin/concierge/hotels", { method: "POST", admin: true, body: { name: "Avalon Hotel", address: "Avalon Hotel, 400 Avalon Blvd, Alpharetta, GA", lat: 34.0705, lng: -84.2766 } });
+  assert.equal(hotel.status, 201);
+  const people = [["maya@avalon.example", "Maya Torres"], ["priya@avalon.example", "Priya Shah"]];
+  for (const [email, fullName] of people) {
+    const made = await call(worker, "/api/admin/concierge/concierges", { method: "POST", admin: true, body: { email, fullName, hotelId: hotel.data.hotel.id } });
+    assert.equal(made.status, 201);
+    const setup = await call(worker, "/api/concierge/setup", { method: "POST", body: { token: made.data.setupToken, password: CB_PASS, policyConfirmed: true } });
+    assert.equal(setup.status, 200);
+  }
+  const invite = await call(worker, "/api/admin/invites", { method: "POST", admin: true, body: { email: "owner@peachtree.example", companyName: "Peachtree Black Car", accountKind: "fleet" } });
+  const acc = await call(worker, "/api/invites/accept", { method: "POST", body: { token: invite.data.inviteToken, password: OWNER_PASS, termsAccepted: true } });
+  const ownerSession = { cookie: acc.session, csrf: acc.data.csrf };
+
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ["--no-sandbox", "--disable-gpu"] });
+  const noSideScroll = async (page, label) => {
+    const w = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth, win: window.innerWidth }));
+    assert.ok(w.doc <= w.win + 1 && w.body <= w.win + 1, `${label}: sideways scroll (${JSON.stringify(w)})`);
+  };
+  const shooter = (page, width) => async (name) => { await page.waitForTimeout(200); await page.screenshot({ path: join(out, `w${width}-${name}.png`), fullPage: true }); };
+
+  // ---- Concierge app: sign in and Switch person ----
+  for (const width of [360, 390, 412, 1024]) {
+    const ctx = await browser.newContext({ viewport: { width, height: width >= 1000 ? 768 : 800 }, deviceScaleFactor: 1, serviceWorkers: "block" });
+    const page = await ctx.newPage();
+    page.on("dialog", (d) => d.accept());
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error" && /Content Security Policy|Refused/.test(m.text())) errors.push(m.text()); });
+    const shot = shooter(page, width);
+    await page.goto(base + "/concierge/", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#f #email", { timeout: 10000 });
+    await noSideScroll(page, `${width}px sign-in`); await shot("cb-1-signin");
+    await page.fill("#email", "maya@avalon.example");
+    await page.fill("#password", CB_PASS);
+    await page.click("#f button[type=submit]");
+    await page.waitForFunction(() => /Maya T\. · Avalon Hotel/.test(document.querySelector("#cb-who")?.textContent || ""), null, { timeout: 10000 });
+    await page.waitForSelector("#list", { timeout: 10000 });
+    await noSideScroll(page, `${width}px today`); await shot("cb-2-today");
+    // Switch person: back to sign-in with Maya on the recent list; Priya signs in as herself.
+    await page.click("#cb-switch");
+    await page.waitForSelector("#people [data-email]", { timeout: 10000 });
+    assert.match(await page.textContent("#people"), /Maya T\./);
+    await noSideScroll(page, `${width}px switch`); await shot("cb-3-switch");
+    await page.fill("#email", "priya@avalon.example");
+    await page.fill("#password", CB_PASS);
+    await page.click("#f button[type=submit]");
+    await page.waitForFunction(() => /Priya S\./.test(document.querySelector("#cb-who")?.textContent || ""), null, { timeout: 10000 });
+    assert.deepEqual(errors, [], `${width}px page errors`);
+    await ctx.close();
+  }
+
+  // ---- Owner app: More → Concierge bookings card ----
+  for (const width of [360, 412]) {
+    const ua = "Mozilla/5.0 (Linux; Android 16; SM-S931U) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block", userAgent: ua });
+    await ctx.addCookies([{ name: "nudge_session", value: ownerSession.cookie.slice(ownerSession.cookie.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    page.on("dialog", (d) => d.accept());
+    const shot = shooter(page, width);
+    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#cb-card:not([hidden]) #cb-accept", { timeout: 10000 });
+    await page.locator("#cb-card").scrollIntoViewIfNeeded();
+    await noSideScroll(page, `${width}px owner card`); await shot("owner-1-card");
+    if (width === 360) {
+      // Turning it on without terms is refused, then it saves with them.
+      await page.check("#cb-accept");
+      await page.fill("#cb-base", "100 Main St, Alpharetta, GA @34.0760,-84.2940");
+      await page.click("#cb-save");
+      await page.waitForFunction(() => /terms/i.test(document.querySelector("#cb-msg")?.textContent || ""), null, { timeout: 10000 });
+      await page.check("#cb-terms");
+      await page.click("#cb-save");
+      await page.waitForFunction(() => /Hotels nearby can send you rides/.test(document.querySelector("#cb-msg")?.textContent || ""), null, { timeout: 10000 });
+      assert.equal(await page.isChecked("#cb-accept"), true);
+      assert.equal(await page.$("#cb-terms"), null, "terms shown only until joined");
+      await noSideScroll(page, `${width}px owner card on`); await shot("owner-2-card-on");
+    }
+    await ctx.close();
+  }
+  console.log("concierge-journeys: passed; screenshots in " + out);
+} finally {
+  if (browser) await browser.close();
+  if (worker) await worker.stop();
+  rmSync(persistTo, { recursive: true, force: true });
+}
