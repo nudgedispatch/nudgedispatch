@@ -16,4 +16,5 @@ fi
 node scripts/e2e/assisted-journeys.mjs
 node scripts/e2e/booking-journeys.mjs
 node scripts/e2e/canvas-fills.mjs
+node scripts/e2e/distance-pricing-toggle.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"
