@@ -655,6 +655,23 @@ function parseFare(v) {
   return Math.round(n * 100);
 }
 __name(parseFare, "parseFare");
+// Tip and driver-only notes on a ride (migration 0026). Returns { tip?, notes?, error? }; a key is left out when the request did not send it.
+// Tip: dollars, $0 to $1,000. Driver notes: plain text up to 1,000 characters, shown to the office and the driver only.
+function readLifecycleExtras(body) {
+  const out = {};
+  if (body.tip !== void 0 && body.tip !== null) {
+    const tip = body.tip === "" ? 0 : parseFare(typeof body.tip === "number" ? body.tip : String(body.tip));
+    if (tip === null || tip > 1e5) return { error: "Enter the tip in dollars, such as 10 or 12.50." };
+    out.tip = tip;
+  }
+  if (body.driverNotes !== void 0 && body.driverNotes !== null) {
+    if (typeof body.driverNotes !== "string") return { error: "Driver notes must be text." };
+    out.notes = body.driverNotes.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
+    if (out.notes.length > 1e3) return { error: "Driver notes can be up to 1,000 characters." };
+  }
+  return out;
+}
+__name(readLifecycleExtras, "readLifecycleExtras");
 function validDate(v) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
   const [y, m, d] = v.split("-").map(Number);
@@ -843,6 +860,26 @@ async function exemptCols(env, alias = "c.") {
   return (await hasExemptColumn(env)) ? `, ${alias}billing_exempt, ${alias}billing_exempt_at` : "";
 }
 __name(exemptCols, "exemptCols");
+// Ride lifecycle columns (migration 0026: tip, driver-only notes, stage times for round-trip return stages).
+// Until that migration is applied the Worker reads and writes rides exactly as before: no tip, no driver notes,
+// no return stages. The check is cached once it passes and retried every 30 seconds while it fails.
+var rideColsState = { ok: false, checkedAt: 0 };
+async function hasRideLifecycleCols(env) {
+  if (rideColsState.ok) return true;
+  const now = Date.now();
+  if (rideColsState.checkedAt && now - rideColsState.checkedAt < 30000) return false;
+  rideColsState.checkedAt = now;
+  try {
+    await env.DB.prepare("SELECT tip_cents, driver_notes, stage_times_json FROM rides LIMIT 1").first();
+    rideColsState.ok = true;
+    return true;
+  } catch (error) {
+    if (!/tip_cents|driver_notes|stage_times_json/.test(String(error && error.message))) throw error;
+    return false;
+  }
+}
+__name(hasRideLifecycleCols, "hasRideLifecycleCols");
+const NEEDS_DB_UPDATE = "This needs a database update first. Ask support to apply the latest update, then try again.";
 async function currentUser(request, env) {
   const token = readCookie(request.headers.get("cookie"), "nudge_session");
   if (!token) return null;
@@ -985,18 +1022,30 @@ __name(revokeAll, "revokeAll");
 // src/trip.ts
 var TRIP_ZONE = "America/New_York";
 var PROGRESS_STEPS = ["", "En route", "Arrived", "Picked up", "Completed"];
+// Same-day round trips (one ride with a return date) run the return as extra steps (Dec 9, 2026). Needs migration 0026
+// for the step times; until then every ride keeps the one-way steps above.
+var ROUND_STEPS = ["", "En route", "Arrived", "Picked up", "Dropped off", "Return on my way", "Return arrived", "Return picked up", "Completed"];
+var STAGE_ONLY = ["Dropped off", "Return on my way", "Return arrived", "Return picked up"];
 var STEP_BUTTON = {
   "En route": "On my way",
   Arrived: "Arrived",
   "Picked up": "Picked up",
-  Completed: "Dropped off \xB7 complete ride"
+  Completed: "Dropped off \xB7 complete ride",
+  "Dropped off": "Dropped off",
+  "Return on my way": "Return on my way",
+  "Return arrived": "Return arrived",
+  "Return picked up": "Return picked up"
 };
 var STEP_NOW = {
   "": "Not started",
   "En route": "On the way to pickup",
   Arrived: "Driver arrived",
   "Picked up": "Rider on board",
-  Completed: "Ride complete"
+  Completed: "Ride complete",
+  "Dropped off": "Dropped off, return not started",
+  "Return on my way": "On the way to the return pickup",
+  "Return arrived": "Driver arrived for the return",
+  "Return picked up": "Rider on board for the return"
 };
 var LOC_TTL_MS = 15 * 60 * 1e3;
 var LOC_STALE_MS = 5 * 60 * 1e3;
@@ -1006,11 +1055,35 @@ var LOC_HEARTBEAT_MS = 180 * 1e3;
 var LOC_MAX_FIX_AGE_MS = 10 * 60 * 1e3;
 var LOCATION_LINK_MS = 2 * 60 * 60 * 1e3;
 function isProgressStep(value) {
-  return PROGRESS_STEPS.includes(value);
+  return PROGRESS_STEPS.includes(value) || STAGE_ONLY.includes(value);
+}
+// A same-day round trip is one ride with a return date. A different-day round trip is two linked rides, which keep the one-way steps.
+function isRoundRide(ride) {
+  return ride.trip_type === "round-trip" && !!ride.return_date && !ride.group_id;
+}
+function stepsForRide(ride, hasCols) {
+  const progress = ride.progress || "";
+  if (STAGE_ONLY.includes(progress)) return ROUND_STEPS;
+  return hasCols && isRoundRide(ride) ? ROUND_STEPS : PROGRESS_STEPS;
+}
+function stageRound(row) {
+  return row.stage_times_json !== undefined && (isRoundRide(row) || STAGE_ONLY.includes(row.progress || ""));
+}
+function parseStageTimes(text) {
+  try {
+    const value = JSON.parse(String(text || "{}"));
+    const out = {};
+    if (value && typeof value === "object") {
+      for (const name of STAGE_ONLY) if (Number.isFinite(value[name])) out[name] = value[name];
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 __name(isProgressStep, "isProgressStep");
 function stepIndex(step) {
-  return PROGRESS_STEPS.indexOf(step);
+  return ROUND_STEPS.indexOf(step);
 }
 __name(stepIndex, "stepIndex");
 function zonedWallToUnix(date, time, timeZone = TRIP_ZONE) {
@@ -1067,17 +1140,29 @@ function mapsDirectionsUrl(address, waypoints) {
 __name(mapsDirectionsUrl, "mapsDirectionsUrl");
 function rideSchedule(ride) {
   const progress = isProgressStep(ride.progress) ? ride.progress : "";
-  const index = stepIndex(progress);
-  const next = index >= 0 && index < PROGRESS_STEPS.length - 1 ? PROGRESS_STEPS[index + 1] : null;
-  const previous = index > 0 ? PROGRESS_STEPS[index - 1] : null;
+  const round = ride.round === true || STAGE_ONLY.includes(progress);
+  const steps = round ? ROUND_STEPS : PROGRESS_STEPS;
+  const times = ride.stageTimes && typeof ride.stageTimes === "object" ? ride.stageTimes : {};
+  const index = steps.indexOf(progress);
+  const next = index >= 0 && index < steps.length - 1 ? steps[index + 1] : null;
+  const previous = index > 0 ? steps[index - 1] : null;
   const plannedPickupAt = zonedWallToUnix(ride.pickupDate, ride.pickupTime);
-  const toDropoff = progress === "Picked up" || progress === "Completed";
-  const navAddress = toDropoff ? ride.dropoff : ride.pickup;
-  const stops = toDropoff && Array.isArray(ride.stops) ? ride.stops : [];
-  const navLabel = toDropoff ? (stops.length ? "Navigate to drop-off via " + stops.length + " stop" + (stops.length === 1 ? "" : "s") : "Navigate to drop-off") : "Navigate to pickup";
+  const onReturn = round && (progress === "Dropped off" || progress === "Return on my way" || progress === "Return arrived" || progress === "Return picked up" || progress === "Completed");
+  const toDropoff = round ? progress === "Picked up" || progress === "Return picked up" || progress === "Completed" : progress === "Picked up" || progress === "Completed";
+  // The return starts where the first leg ended and ends where it began.
+  const navAddress = round && onReturn ? (toDropoff ? ride.pickup : ride.dropoff) : toDropoff ? ride.dropoff : ride.pickup;
+  const stops = toDropoff && !onReturn && Array.isArray(ride.stops) ? ride.stops : [];
+  const navLabel = round && onReturn ? (toDropoff ? "Navigate to return drop-off" : "Navigate to return pickup") : toDropoff ? (stops.length ? "Navigate to drop-off via " + stops.length + " stop" + (stops.length === 1 ? "" : "s") : "Navigate to drop-off") : "Navigate to pickup";
   const arrivedAt = ride.arrivedAt == null ? null : ride.arrivedAt;
+  const outDropAt = round ? (times["Dropped off"] ?? null) : ride.completedAt;
+  const label = (ms) => ms === null || ms === undefined ? null : formatEt(ms);
+  const retEnRoute = round ? (times["Return on my way"] ?? null) : null;
+  const retArrived = round ? (times["Return arrived"] ?? null) : null;
+  const retPicked = round ? (times["Return picked up"] ?? null) : null;
+  const retDropped = round ? (ride.completedAt ?? null) : null;
   return {
     progress,
+    round,
     // Cancelled rides used to show "Not started" here, which hid that they were cancelled (Dec 9, 2026).
     now: ride.status === "requested" ? "Requested" : ride.status === "declined" ? "Declined" : ride.status === "cancelled" ? "Cancelled" : STEP_NOW[progress],
     nextStep: ride.status === "scheduled" ? next : null,
@@ -1088,14 +1173,23 @@ function rideSchedule(ride) {
     enRouteAt: ride.enRouteAt,
     arrivedAt,
     pickedUpAt: ride.pickedUpAt,
-    droppedOffAt: ride.completedAt,
+    droppedOffAt: outDropAt,
     enRouteLabel: ride.enRouteAt === null ? null : formatEt(ride.enRouteAt),
     arrivedLabel: arrivedAt === null ? null : formatEt(arrivedAt),
     pickedUpLabel: ride.pickedUpAt === null ? null : formatEt(ride.pickedUpAt),
-    droppedOffLabel: ride.completedAt === null ? null : formatEt(ride.completedAt),
+    droppedOffLabel: label(outDropAt),
     toPickupMinutes: minutesBetween(ride.enRouteAt, arrivedAt == null ? ride.pickedUpAt : arrivedAt),
     waitingMinutes: minutesBetween(arrivedAt, ride.pickedUpAt),
-    tripMinutes: minutesBetween(ride.pickedUpAt, ride.completedAt),
+    tripMinutes: minutesBetween(ride.pickedUpAt, outDropAt),
+    ...round ? {
+      returnEnRouteLabel: label(retEnRoute),
+      returnArrivedLabel: label(retArrived),
+      returnPickedUpLabel: label(retPicked),
+      returnDroppedOffLabel: label(retDropped),
+      returnToPickupMinutes: minutesBetween(retEnRoute, retArrived == null ? retPicked : retArrived),
+      returnWaitingMinutes: minutesBetween(retArrived, retPicked),
+      returnTripMinutes: minutesBetween(retPicked, retDropped)
+    } : {},
     nav: navAddress ? { label: navLabel, url: mapsDirectionsUrl(navAddress, stops) } : null
   };
 }
@@ -1350,6 +1444,9 @@ function rideJson(row, role = "owner") {
     airport: parseStoredAirport(row.airport_json),
     airportLine: airportSummary(parseStoredAirport(row.airport_json)),
     luggage: row.luggage ?? null,
+    // Tip counts toward the invoice total. Driver notes are for the office and the driver only; no public page reads them.
+    tipCents: Number(row.tip_cents) || 0,
+    driverNotes: row.driver_notes || "",
     flightAlert: row.flight_alert ? { kind: row.flight_alert_kind, message: row.flight_alert, at: row.flight_alert_at } : null,
     updatedAt: row.updated_at,
     ...owner ? { driverVehicle: row.assigned_driver_vehicle || "", driverPlate: row.assigned_driver_plate || "", clientId: row.client_id, clientPhone: row.client_phone || "", clientEmail: row.client_email || "", fareCents: row.fare_cents, fare: money(row.fare_cents), notes: row.notes, payment: row.payment, source: row.source || "", quote: rideQuoteJson(row) } : {},
@@ -1364,7 +1461,9 @@ function rideJson(row, role = "owner") {
       enRouteAt: row.en_route_at,
       arrivedAt: row.arrived_at,
       pickedUpAt: row.picked_up_at,
-      completedAt: row.completed_at
+      completedAt: row.completed_at,
+      round: stageRound(row),
+      stageTimes: parseStageTimes(row.stage_times_json)
     })
   };
 }
@@ -2351,6 +2450,99 @@ async function routeMiles(env, request, companyId, pickup, dropoff) {
   return result;
 }
 __name(routeMiles, "routeMiles");
+// Nearest drivers for a ride (Dec 9, 2026). Owner only. Uses ONLY locations Nudge already holds: a driver who is
+// sharing on a ride right now with a fix newer than LOC_TTL_MS. One Google Routes matrix call (server key) turns those
+// positions into drive distance and minutes to this ride's pickup; the answer carries names, miles, minutes and fix age,
+// never coordinates, and nothing about it reaches a rider or the public pages. Drivers who aren't sharing aren't listed.
+async function driverEtas(env, request, companyId, pickup, drivers) {
+  const provider = routingProvider(env, request);
+  if (provider === "none" || !drivers.length || String(pickup || "").trim().length < 4) return null;
+  if (provider === "fake") {
+    const out = [];
+    for (const d of drivers) {
+      const h = parseInt((await sha256Hex(d.lat + "," + d.lng + "|" + String(pickup).toLowerCase())).slice(0, 6), 16);
+      const miles = 1 + (h % 290) / 10;
+      out.push({ miles: Math.round(miles * 10) / 10, minutes: Math.round(miles * 2) });
+    }
+    return out;
+  }
+  // Cost guard: at most 200 lookups per company per day.
+  if (!await limitHit(env, "nearest:" + companyId, 200, 24 * 60 * 60 * 1e3)) return null;
+  try {
+    const r = await fetch("https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GOOGLE_MAPS_SERVER_KEY, "x-goog-fieldmask": "originIndex,distanceMeters,duration,condition" },
+      body: JSON.stringify({
+        origins: drivers.map((d) => ({ waypoint: { location: { latLng: { latitude: d.lat, longitude: d.lng } } } })),
+        destinations: [{ waypoint: { address: pickup } }],
+        travelMode: "DRIVE",
+        routingPreference: "TRAFFIC_UNAWARE",
+        regionCode: "us"
+      }),
+      signal: AbortSignal.timeout(5e3)
+    });
+    if (!r.ok) {
+      console.log(JSON.stringify({ level: "warn", msg: "nearest drivers", status: r.status }));
+      return null;
+    }
+    const rows = await r.json();
+    const out = drivers.map(() => null);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const i = Number(row.originIndex);
+      if (!Number.isInteger(i) || i < 0 || i >= out.length || row.condition !== "ROUTE_EXISTS" || !(row.distanceMeters >= 0)) continue;
+      const secs = parseInt(String(row.duration || "0").replace("s", ""), 10) || 0;
+      out[i] = { miles: Math.round(row.distanceMeters / 160.9344) / 10, minutes: Math.round(secs / 60) };
+    }
+    return out;
+  } catch (error) {
+    console.log(JSON.stringify({ level: "warn", msg: "nearest drivers", name: error instanceof Error ? error.name : "Error" }));
+    return null;
+  }
+}
+__name(driverEtas, "driverEtas");
+async function getNearestDrivers(request, env, rideId) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  if (user.accountKind !== "fleet") return fail(403, "Nearest drivers is for fleet accounts.");
+  const ride = await ownedRide(env, user, rideId);
+  if (!ride) return fail(404, "Ride not found.");
+  if (ride.status === "completed" || ride.status === "cancelled") return fail(409, "This ride is already finished.");
+  const now = Date.now();
+  const rows = await env.DB.prepare(
+    `SELECT dl.user_id, dl.lat, dl.lng, dl.fix_at, d.name, d.vehicle
+     FROM driver_locations dl JOIN drivers d ON d.user_id = dl.user_id AND d.company_id = dl.company_id AND d.deleted_at IS NULL
+     WHERE dl.company_id = ? AND dl.sharing = 1 AND dl.lat IS NOT NULL AND dl.lng IS NOT NULL AND dl.fix_at IS NOT NULL AND dl.fix_at >= ?
+     ORDER BY dl.fix_at DESC`
+  ).bind(user.companyId, now - LOC_TTL_MS).all();
+  const seen = new Set();
+  const fresh = [];
+  for (const row of rows.results || []) {
+    if (seen.has(row.user_id)) continue;
+    seen.add(row.user_id);
+    fresh.push(row);
+    if (fresh.length >= 15) break;
+  }
+  const etas = await driverEtas(env, request, user.companyId, ride.pickup, fresh.map((row) => ({ lat: row.lat, lng: row.lng })));
+  const drivers = fresh.map((row, i) => ({
+    id: row.user_id,
+    name: row.name || "",
+    vehicle: row.vehicle || "",
+    miles: etas && etas[i] ? etas[i].miles : null,
+    minutes: etas && etas[i] ? etas[i].minutes : null,
+    ageMinutes: Math.max(0, Math.round((now - row.fix_at) / 6e4)),
+    assigned: row.user_id === ride.driver_user_id
+  })).sort((a, b) => (a.minutes === null ? 1e9 : a.minutes) - (b.minutes === null ? 1e9 : b.minutes) || a.ageMinutes - b.ageMinutes);
+  return json({
+    ok: true,
+    rideId: ride.id,
+    drivers,
+    distances: !!etas,
+    note: drivers.length ? (etas ? "" : "Distances are not available right now.") : "No drivers are sharing a fresh location. Only drivers on a ride who share their location show here."
+  });
+}
+__name(getNearestDrivers, "getNearestDrivers");
 // bookingPage: true for the public booking page (quote and submit), which honours the owner's
 // distance-pricing switch. The owner's Try a quote passes false.
 const DISTANCE_OFF_MESSAGE = "Send the request and the operator will confirm the price.";
@@ -3127,6 +3319,8 @@ async function handleApi(request, env) {
     if (rideMatch && method === "PATCH") return updateRide(request, env, rideMatch[1]);
     const progressMatch = /^\/api\/rides\/([0-9a-f-]{36})\/progress$/.exec(path);
     if (progressMatch && method === "POST") return postProgress(request, env, progressMatch[1]);
+    const nearestMatch = /^\/api\/rides\/([0-9a-f-]{36})\/nearest-drivers$/.exec(path);
+    if (nearestMatch && method === "GET") return getNearestDrivers(request, env, nearestMatch[1]);
     const completeMatch = /^\/api\/rides\/([0-9a-f-]{36})\/complete$/.exec(path);
     if (completeMatch && method === "POST") return postProgress(request, env, completeMatch[1], "Completed");
     const cancelMatch = /^\/api\/rides\/([0-9a-f-]{36})\/cancel$/.exec(path);
@@ -3386,7 +3580,7 @@ async function exportRides(request, env) {
   if (isResponse(user)) return user;
   const denied = ownerOnly(user);
   if (denied) return denied;
-  const rows = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? ORDER BY r.pickup_date, r.pickup_time`).bind(user.companyId).all();
+  const rows = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? ORDER BY r.pickup_date, r.pickup_time`).bind(user.companyId).all();
   return csvResponse("rides-" + todayIso() + ".csv",
     ["Date", "Time", "Client", "Client phone", "Client email", "Pickup", "Drop-off", "Passengers", "Flight", "Status", "Fare", "Estimate", "Payment", "Trip type", "Vehicle", "Hours", "Notes", "Source", "Stops"],
     (rows.results || []).map((r) => [r.pickup_date, r.pickup_time, r.client_name, r.client_phone, r.client_email, r.pickup, r.dropoff, r.passengers, r.flight,
@@ -4727,7 +4921,7 @@ async function restoreClient(request, env, id) {
   return json({ ok: true, restored: true, client: clientJson({ ...existing, archived_at: null, updated_at: now }) });
 }
 __name(restoreClient, "restoreClient");
-var RIDE_SELECT = `SELECT r.id, r.client_id, c.name AS client_name, c.phone AS client_phone, c.email AS client_email, r.pickup_date, r.pickup_time, r.pickup, r.dropoff,
+var RIDE_SELECT_BASE = `SELECT r.id, r.client_id, c.name AS client_name, c.phone AS client_phone, c.email AS client_email, r.pickup_date, r.pickup_time, r.pickup, r.dropoff,
   r.passengers, r.flight, r.fare_cents, r.notes, r.status, r.payment, r.progress, r.en_route_at, r.arrived_at, r.picked_up_at, r.completed_at,
   r.driver_user_id, drv.name AS assigned_driver_name, drv.vehicle AS assigned_driver_vehicle, drv.plate AS assigned_driver_plate, r.created_at, r.updated_at, r.approval, r.source, r.trip_type, r.vehicle_name, r.hours, r.quote_cents, r.quote_json,
   r.airport_json, r.luggage, r.stops_json, r.return_date, r.return_time, r.group_id, r.leg,
@@ -4736,6 +4930,11 @@ var RIDE_SELECT = `SELECT r.id, r.client_id, c.name AS client_name, c.phone AS c
   (SELECT fa.created_at FROM flight_alerts fa WHERE fa.company_id = r.company_id AND fa.ride_id = r.id ORDER BY fa.created_at DESC LIMIT 1) AS flight_alert_at
   FROM rides r JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
   LEFT JOIN drivers drv ON drv.user_id = r.driver_user_id AND drv.company_id = r.company_id`;
+var RIDE_SELECT_LIFECYCLE = RIDE_SELECT_BASE.replace("r.group_id, r.leg,", "r.group_id, r.leg, r.tip_cents, r.driver_notes, r.stage_times_json,");
+async function rideSelect(env) {
+  return (await hasRideLifecycleCols(env)) ? RIDE_SELECT_LIFECYCLE : RIDE_SELECT_BASE;
+}
+__name(rideSelect, "rideSelect");
 // Owner Rides tabs (Dec 9, 2026). tab=upcoming | unpaid | all. Every tab also carries the requests waiting for approval
 // and the Today block (today's rides, plus any ride already in progress), so those never fall off a filtered tab.
 // No tab keeps the old single list. Drivers always get their own rides only, newest first.
@@ -4743,13 +4942,13 @@ async function listRides(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
   if (user.role === "driver") {
-    const rows2 = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.driver_user_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId, user.userId).all();
+    const rows2 = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.driver_user_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId, user.userId).all();
     return json({ ok: true, rides: (rows2.results || []).map((row) => rideJson(row, user.role)) });
   }
   const params = new URL(request.url).searchParams;
   const tab = ridesTab(params.get("tab"));
   if (!tab) {
-    const rows3 = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId).all();
+    const rows3 = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId).all();
     return json({ ok: true, rides: (rows3.results || []).map((row) => rideJson(row, user.role)) });
   }
   const today = todayInZone();
@@ -4773,7 +4972,7 @@ async function listRides(request, env) {
     binds = [];
   }
   // One extra row tells us whether there is another page (All tab only; the other tabs are not paged).
-  const rows = await env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND ${where} ORDER BY r.pickup_date ${tab === "upcoming" ? "ASC" : "DESC"}, r.pickup_time ${tab === "upcoming" ? "ASC" : "DESC"} LIMIT ? OFFSET ?`).bind(user.companyId, ...binds, limit + 1, offset).all();
+  const rows = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND ${where} ORDER BY r.pickup_date ${tab === "upcoming" ? "ASC" : "DESC"}, r.pickup_time ${tab === "upcoming" ? "ASC" : "DESC"} LIMIT ? OFFSET ?`).bind(user.companyId, ...binds, limit + 1, offset).all();
   const list = rows.results || [];
   const hasMore = list.length > limit;
   return json({ ok: true, tab, today, offset, hasMore: tab === "all" ? hasMore : false, rides: list.slice(0, limit).map((row) => rideJson(row, user.role)) });
@@ -4887,9 +5086,9 @@ async function deleteSelectedRides(request, env) {
 __name(deleteSelectedRides, "deleteSelectedRides");
 async function ownedRide(env, user, id) {
   if (user.role === "driver") {
-    return env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.id = ? AND r.driver_user_id = ?`).bind(user.companyId, id, user.userId).first();
+    return env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.id = ? AND r.driver_user_id = ?`).bind(user.companyId, id, user.userId).first();
   }
-  return env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.id = ?`).bind(user.companyId, id).first();
+  return env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.id = ?`).bind(user.companyId, id).first();
 }
 __name(ownedRide, "ownedRide");
 function rideFields(body) {
@@ -4930,6 +5129,10 @@ async function createRide(request, env) {
   if (isResponse(body)) return body;
   const parsed = rideFields(body);
   if (!parsed.fields) return fail(400, parsed.error);
+  const extras = readLifecycleExtras(body);
+  if (extras.error) return fail(400, extras.error);
+  const wantsExtras = !!extras.tip || !!extras.notes;
+  if (wantsExtras && !await hasRideLifecycleCols(env)) return fail(409, NEEDS_DB_UPDATE);
   const client = await ownedClient(env, user.companyId, parsed.fields.client_id);
   if (!client) return fail(404, "Client not found.");
   const now = Date.now();
@@ -4963,6 +5166,13 @@ async function createRide(request, env) {
       env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 1, ?)`).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, fares.outboundCents, f.notes, now, now, sourceText, f.trip_type, f.stops_json, groupId, f.luggage),
       env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 2, ?)`).bind(returnId, user.companyId, f.client_id, driverId, f.return_date, f.return_time, f.dropoff, f.pickup, f.passengers, f.flight, fares.returnCents, f.notes, now, now, sourceText, f.trip_type, stopsToStored([]), groupId, f.luggage)
     ]);
+    if (wantsExtras) {
+      // The tip goes on the first leg only so it is billed once. Driver notes go on both legs.
+      await env.DB.batch([
+        env.DB.prepare("UPDATE rides SET tip_cents = ?, driver_notes = ? WHERE company_id = ? AND id = ?").bind(extras.tip || 0, extras.notes || "", user.companyId, id),
+        env.DB.prepare("UPDATE rides SET driver_notes = ? WHERE company_id = ? AND id = ?").bind(extras.notes || "", user.companyId, returnId)
+      ]);
+    }
     await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
     const row = await ownedRide(env, user, id);
     const back = await ownedRide(env, user, returnId);
@@ -4975,6 +5185,7 @@ async function createRide(request, env) {
   await env.DB.prepare(
     `INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, ?, ?, '', NULL, ?)`
   ).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, now, now, sourceText, f.trip_type, f.stops_json, sameDayReturn ? f.return_date : "", sameDayReturn ? f.return_time : "", f.luggage).run();
+  if (wantsExtras) await env.DB.prepare("UPDATE rides SET tip_cents = ?, driver_notes = ? WHERE company_id = ? AND id = ?").bind(extras.tip || 0, extras.notes || "", user.companyId, id).run();
   await autoRestoreClient(env, user.companyId, f.client_id, id, user.userId, "owner");
   if (driverId && user.accountKind === "fleet") queueRideAlert(request, env, user, id, driverId, "assigned");
   const row = await ownedRide(env, user, id);
@@ -5363,6 +5574,16 @@ async function updateRide(request, env, id) {
     source: body.source === void 0 ? existing.source : body.source
   });
   if (!parsed.fields) return fail(400, parsed.error);
+  const extras = readLifecycleExtras(body);
+  if (extras.error) return fail(400, extras.error);
+  const tipChanges = extras.tip !== void 0 && extras.tip !== (Number(existing.tip_cents) || 0);
+  const notesChange = extras.notes !== void 0 && extras.notes !== (existing.driver_notes || "");
+  if ((tipChanges || notesChange) && !await hasRideLifecycleCols(env)) return fail(409, NEEDS_DB_UPDATE);
+  if (tipChanges) {
+    // The invoice copies fare + tip when it is created and PayPal reads that amount, so a tip can't change after that.
+    const billed = await env.DB.prepare("SELECT id FROM invoices WHERE company_id = ? AND ride_id = ?").bind(user.companyId, id).first();
+    if (billed) return fail(409, "This ride already has an invoice, so the tip can't change. The tip was included when the invoice was created.");
+  }
   const client = await ownedClient(env, user.companyId, parsed.fields.client_id);
   if (!client) return fail(404, "Client not found.");
   if (body.driverUserId !== void 0 && body.driverUserId !== existing.driver_user_id && body.driverUserId && user.accountKind === "fleet") {
@@ -5387,6 +5608,8 @@ async function updateRide(request, env, id) {
     `UPDATE rides SET client_id = ?, pickup_date = ?, pickup_time = ?, pickup = ?, dropoff = ?, passengers = ?, flight = ?,
       fare_cents = ?, notes = ?, payment = ?, stops_json = ?, luggage = ?, source = ?, updated_at = ? WHERE company_id = ? AND id = ?`
   ).bind(f.client_id, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, f.fare_cents, f.notes, payment, f.stops_json, f.luggage, body.source === void 0 ? existing.source : f.source, now, user.companyId, id).run();
+  if (tipChanges) await env.DB.prepare("UPDATE rides SET tip_cents = ? WHERE company_id = ? AND id = ?").bind(extras.tip, user.companyId, id).run();
+  if (notesChange) await env.DB.prepare("UPDATE rides SET driver_notes = ? WHERE company_id = ? AND id = ?").bind(extras.notes, user.companyId, id).run();
   if (body.driverUserId !== void 0 && body.driverUserId !== existing.driver_user_id) {
     if (user.accountKind !== "fleet") return fail(403, "An individual account cannot assign drivers.");
     const driverId = body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36);
@@ -5445,8 +5668,11 @@ async function applyProgress(env, user, existing, step, from, undo) {
     const same = await ownedRide(env, user, existing.id);
     return json({ ok: true, ride: same ? rideJson(same, user.role) : null });
   }
-  const currentIndex = PROGRESS_STEPS.indexOf(current);
-  const stepIndex2 = PROGRESS_STEPS.indexOf(step);
+  const cols = await hasRideLifecycleCols(env);
+  const steps = stepsForRide(existing, cols);
+  const currentIndex = steps.indexOf(current);
+  const stepIndex2 = steps.indexOf(step);
+  if (stepIndex2 < 0 || currentIndex < 0) return fail(409, "That step is out of order. Refresh the ride and try the next one.");
   if (!undo) {
     if (from !== current || stepIndex2 !== currentIndex + 1) return fail(409, "That step is out of order. Refresh the ride and try the next one.");
   } else if (from !== current || stepIndex2 !== currentIndex - 1) {
@@ -5458,11 +5684,21 @@ async function applyProgress(env, user, existing, step, from, undo) {
   }
   const now = Date.now();
   const stamp = /* @__PURE__ */ __name((name) => step === name ? now : null, "stamp");
+  // Extra round-trip steps keep their times in stage_times_json (older rides and one-way rides never have this).
+  const times = parseStageTimes(existing.stage_times_json);
+  let timesSql = "";
+  const timesBind = [];
+  if (cols) {
+    if (!undo && STAGE_ONLY.includes(step)) times[step] = now;
+    if (undo && STAGE_ONLY.includes(current)) delete times[current];
+    timesSql = ", stage_times_json = ?";
+    timesBind.push(Object.keys(times).length ? JSON.stringify(times) : null);
+  }
   let result;
   if (!undo) {
     result = await env.DB.prepare(
       `UPDATE rides SET progress = ?, status = ?, en_route_at = COALESCE(en_route_at, ?), arrived_at = COALESCE(arrived_at, ?), picked_up_at = COALESCE(picked_up_at, ?),
-        completed_at = COALESCE(completed_at, ?), updated_at = ?
+        completed_at = COALESCE(completed_at, ?), updated_at = ?${timesSql}
        WHERE company_id = ? AND id = ? AND progress = ? AND status != 'cancelled'`
     ).bind(
       step,
@@ -5472,6 +5708,7 @@ async function applyProgress(env, user, existing, step, from, undo) {
       stamp("Picked up"),
       stamp("Completed"),
       now,
+      ...timesBind,
       companyId,
       existing.id,
       current
@@ -5483,9 +5720,9 @@ async function applyProgress(env, user, existing, step, from, undo) {
         arrived_at = CASE WHEN ? = 'Arrived' THEN NULL ELSE arrived_at END,
         picked_up_at = CASE WHEN ? = 'Picked up' THEN NULL ELSE picked_up_at END,
         completed_at = CASE WHEN ? = 'Completed' THEN NULL ELSE completed_at END,
-        updated_at = ?
+        updated_at = ?${timesSql}
        WHERE company_id = ? AND id = ? AND progress = ?`
-    ).bind(step, current, current, current, current, now, companyId, existing.id, current).run();
+    ).bind(step, current, current, current, current, now, ...timesBind, companyId, existing.id, current).run();
   }
   if (!result.meta.changes) {
     const raced = await ownedRide(env, user, existing.id);
@@ -5585,7 +5822,9 @@ function invoiceText(settings, ride, number, issuedOn) {
     enRouteAt: ride.en_route_at,
     arrivedAt: ride.arrived_at,
     pickedUpAt: ride.picked_up_at,
-    completedAt: ride.completed_at
+    completedAt: ride.completed_at,
+    round: stageRound(ride),
+    stageTimes: parseStageTimes(ride.stage_times_json)
   });
   if (clock.enRouteLabel) trip.push(`On my way: ${clock.enRouteLabel} ET`);
   if (clock.arrivedLabel) trip.push(`Driver arrived: ${clock.arrivedLabel} ET`);
@@ -5594,7 +5833,16 @@ function invoiceText(settings, ride, number, issuedOn) {
   if (clock.toPickupMinutes !== null) trip.push(`On my way to pickup: ${clock.toPickupMinutes} min`);
   if (clock.waitingMinutes !== null) trip.push(`Waiting: ${clock.waitingMinutes} min`);
   if (clock.tripMinutes !== null) trip.push(`Trip: ${clock.tripMinutes} min`);
-  const payWith = payLines(payOptions(parseStoredPaymentMethods(settings.payment_methods_json), ride.fare_cents, number));
+  if (clock.round) {
+    if (clock.returnEnRouteLabel) trip.push(`Return, on my way: ${clock.returnEnRouteLabel} ET`);
+    if (clock.returnArrivedLabel) trip.push(`Return, driver arrived: ${clock.returnArrivedLabel} ET`);
+    if (clock.returnPickedUpLabel) trip.push(`Return, picked up: ${clock.returnPickedUpLabel} ET`);
+    if (clock.returnDroppedOffLabel) trip.push(`Return, dropped off: ${clock.returnDroppedOffLabel} ET`);
+    if (clock.returnTripMinutes !== null) trip.push(`Return trip: ${clock.returnTripMinutes} min`);
+  }
+  const tipCents = Number(ride.tip_cents) || 0;
+  const totalCents = ride.fare_cents + tipCents;
+  const payWith = payLines(payOptions(parseStoredPaymentMethods(settings.payment_methods_json), totalCents, number));
   const howToPay = payWith.length
     ? ["Pay with", ...payWith, ...(settings.payment_instructions ? ["", "Payment note", settings.payment_instructions] : [])]
     : ["How to pay", settings.payment_instructions || "Pay the operator directly. This invoice is not sent for you."];
@@ -5606,7 +5854,7 @@ function invoiceText(settings, ride, number, issuedOn) {
     `Invoice #: ${number}`,
     `Issued: ${longDate(issuedOn)}`,
     "Due: on receipt",
-    `Amount due: ${money(ride.fare_cents)}`,
+    `Amount due: ${money(totalCents)}`,
     "",
     "Bill to",
     ride.client_name,
@@ -5615,6 +5863,7 @@ function invoiceText(settings, ride, number, issuedOn) {
     ...trip,
     "",
     `1. Car service    ${money(ride.fare_cents)}`,
+    ...tipCents > 0 ? [`2. Tip    ${money(tipCents)}`] : [],
     "",
     ...howToPay,
     "",
@@ -5844,6 +6093,7 @@ async function createInvoice(request, env, rideId) {
     passengers: ride.passengers,
     flight: ride.flight,
     fareCents: ride.fare_cents,
+    ...Number(ride.tip_cents) > 0 ? { tipCents: Number(ride.tip_cents) } : {},
     tripType: ride.trip_type || "",
     ...ride.return_date ? { returnDate: ride.return_date, returnTime: ride.return_time || "" } : {},
     ...ride.leg ? { groupId: ride.group_id || "", leg: ride.leg } : {}
@@ -5853,7 +6103,7 @@ async function createInvoice(request, env, rideId) {
   await env.DB.prepare(
     `INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, bill_phone, bill_email, trip_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(id, user.companyId, rideId, number, ride.fare_cents, issuedOn, snapshot, ride.client_name, client?.phone || "", client?.email || "", JSON.stringify(trip), now).run();
+  ).bind(id, user.companyId, rideId, number, ride.fare_cents + (Number(ride.tip_cents) || 0), issuedOn, snapshot, ride.client_name, client?.phone || "", client?.email || "", JSON.stringify(trip), now).run();
   if (ride.payment === "unpaid") {
     await env.DB.prepare("UPDATE rides SET payment = 'invoiced', updated_at = ? WHERE company_id = ? AND id = ?").bind(now, user.companyId, rideId).run();
   }

@@ -652,3 +652,10 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 #account-card .fields input { width: 100%; }
 .text-row .row { align-items: flex-start; }
 @media print { .ridetabs, .mark-paid, #share-box, #edit-ride { display: none !important; } }
+
+/* Ride lifecycle (Dec 9, 2026): driver-only notes and the nearest-drivers list. */
+.driver-note { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--accent, #c8a24a); background: rgba(127,127,127,.12); border-radius: 6px; overflow-wrap: anywhere; }
+.driver-note p { margin: 4px 0 0; white-space: pre-wrap; }
+.nearest-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid rgba(127,127,127,.25); }
+.nearest-row span { min-width: 0; overflow-wrap: anywhere; }
+.nearest-row .btn { width: auto; flex: 0 0 auto; }

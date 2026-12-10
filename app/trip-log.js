@@ -104,7 +104,8 @@ export function progressEntries(step, undo, ride, entries) {
     if (!plannedAlready) for (const stop of parseStops(ride.stops_json)) out.push({ kind: "stop", source: "planned", address: cleanText(stop, TRIP_ADDRESS_MAX), refSeq: null, note: "" });
     return out;
   }
-  if (!undo && step === "Completed") {
+  // A same-day round trip logs the first drop-off at "Dropped off"; its final "Completed" then adds nothing.
+  if (!undo && (step === "Completed" || step === "Dropped off")) {
     if (liveProgressEntry(entries, "dropoff")) return [];
     return [{ kind: "dropoff", source: "progress", address: cleanText(ride.dropoff, TRIP_ADDRESS_MAX), refSeq: null, note: "" }];
   }
