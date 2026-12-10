@@ -731,12 +731,13 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 
 /* More page tabs (Dec 10, 2026) */
 .moretabs { position: sticky; top: calc(66px + env(safe-area-inset-top)); z-index: 4; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; padding: 6px 0; background: var(--bg); }
-.moretab { flex: 1 1 auto; min-width: max-content; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 6px 8px; white-space: nowrap; letter-spacing: 0; }
+.moretab { flex: 1 1 auto; min-width: max-content; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 6px 2px; white-space: nowrap; letter-spacing: 0; }
 @media (max-width: 374px) { .moretab { font-size: 12.5px; } }
 /* Any number of tabs (Admin shown or not): the row wraps onto a second line when the labels don't fit, so every tab stays
    fully visible and tappable on phones with no sideways scrolling or panning, whatever the system font. */
 .moretabs.moretabs-6 { display: flex; flex-wrap: wrap; }
 .moretabs.moretabs-6 .moretab { flex-basis: calc(33.333% - 6px); }
+@media (min-width: 600px) { .moretabs.moretabs-6 .moretab { flex-basis: auto; } }
 .moretab.on { background: var(--teal); border-color: var(--teal); color: #111; }
 .moretab:focus-visible { outline: 2px solid var(--teal-2); outline-offset: 2px; }
 .morepanel:focus { outline: none; }
