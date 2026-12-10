@@ -243,7 +243,7 @@ test("free account: an auto-converting trial never converts while free, and conv
   const { worker, mock, persistTo } = await boot(t);
   const signup = await call(worker, "/api/signup", { method: "POST", body: {
     companyName: "Auto Sample Cars", ownerName: "Ada Owner", email: "ada-free@example.test", password: PASS,
-    bookingSlug: "auto-sample-cars", ownerPhone: "404-555-0100", termsAccepted: true, slugPermanentConfirmed: true,
+    bookingSlug: "auto-sample-cars", ownerPhone: "404-555-0100", termsAccepted: true, slugPermanentConfirmed: true, saasNoticeAccepted: true,
   } });
   assert.equal(signup.status, 201, JSON.stringify(signup.data));
   const done = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession1" } });

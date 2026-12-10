@@ -2801,16 +2801,22 @@ async function startSignup(request, env) {
   const businessPhone = normalizeSignupPhone(body.businessPhone) || ownerPhone;
   const website = str(body.website, 120);
   const logo = typeof body.logoDataUrl === "string" ? body.logoDataUrl : "";
-  await env.DB.prepare(
-    `INSERT INTO signups (id, email, password_hash, password_salt, password_iterations, password_kdf, owner_name, owner_phone,
-       company_name, booking_slug, plan, sms_addon, business_address, business_phone, business_website, logo_data_url, theme_color,
-       terms_accepted_at, terms_version, status, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-  ).bind(
-    signupId, email, hashed.hash, hashed.salt, hashed.iterations, hashed.kdf, ownerName, ownerPhone,
-    companyName, slug, PUBLIC_BILLING_PLAN, address, businessPhone, website, logo, normalizeThemeHex(body.themeColor) || "",
-    now, SIGNUP_TERMS_VERSION, now, now + SIGNUP_TTL_MS
-  ).run();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO signups (id, email, password_hash, password_salt, password_iterations, password_kdf, owner_name, owner_phone,
+         company_name, booking_slug, plan, sms_addon, business_address, business_phone, business_website, logo_data_url, theme_color,
+         terms_accepted_at, terms_version, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    ).bind(
+      signupId, email, hashed.hash, hashed.salt, hashed.iterations, hashed.kdf, ownerName, ownerPhone,
+      companyName, slug, PUBLIC_BILLING_PLAN, address, businessPhone, website, logo, normalizeThemeHex(body.themeColor) || "",
+      now, SIGNUP_TERMS_VERSION, now, now + SIGNUP_TTL_MS
+    ),
+    // SaaS notice acceptance, stored like the Terms consent: when (created_at) + wording version (detail.version).
+    env.DB.prepare(
+      "INSERT INTO admin_audit (id, actor_user_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, 'signup', ?, ?, ?)"
+    ).bind(crypto.randomUUID(), "", SAAS_NOTICE_AUDIT_ACTION, signupId, JSON.stringify({ version: SAAS_NOTICE_VERSION, termsVersion: SIGNUP_TERMS_VERSION }), now)
+  ]);
   const problem = stripeKeyProblem(env);
   if (problem) {
     await env.DB.prepare("UPDATE signups SET status = 'abandoned' WHERE id = ?").bind(signupId).run();
@@ -2900,7 +2906,13 @@ async function fulfillSignup(env, session, signup) {
       env.DB.prepare(
         `INSERT INTO invoice_settings (company_id, business_name, address, phone, email, website, logo_data_url, theme_color, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(companyId, signup.company_name || "", signup.business_address || "", signup.business_phone || signup.owner_phone || "", signup.email, signup.business_website || "", signup.logo_data_url || "", signup.theme_color || "", now)
+      ).bind(companyId, signup.company_name || "", signup.business_address || "", signup.business_phone || signup.owner_phone || "", signup.email, signup.business_website || "", signup.logo_data_url || "", signup.theme_color || "", now),
+      // Carry the signup's SaaS notice acceptance (original time + wording version) over to the new company.
+      env.DB.prepare(
+        `INSERT INTO admin_audit (id, actor_user_id, action, target_type, target_id, detail, created_at)
+         SELECT ?, ?, action, 'company', ?, detail, created_at FROM admin_audit
+         WHERE action = ? AND target_type = 'signup' AND target_id = ? LIMIT 1`
+      ).bind(crypto.randomUUID(), userId, companyId, SAAS_NOTICE_AUDIT_ACTION, signup.id)
     ]);
   } catch (error) {
     if (error instanceof Error && /UNIQUE/i.test(error.message)) {
@@ -6573,7 +6585,7 @@ import { suggestBrand, SuggestError } from "./brand-suggest.js";
 import { sendPush, vapidConfigured, endpointProblem, subscriptionKeysProblem, rideAlertPayload } from "./push.js";
 import { RIDE_ALERT_MP3_B64, RIDE_ALERT_OGG_B64 } from "./sounds/ride-alert-audio.js";
 import { PayPalError, paypalServerMode, paypalServerProblem, allowedAppModes, validateCredentialsInput, credentialsSummary, saveCredentials, removeCredentials, loadPayPalCredentials, testConnection, PAYPAL_WEBHOOK_EVENTS, buildPayPalInvoice, createAndSendInvoice, validRiderEmail, safePayerUrl, PAYPAL_STATUS_LABELS, PAYPAL_OPEN_STATUSES, payPalOutcome, eventInvoice, verifyWebhook, fetchPayPalInvoice } from "./paypal.js";
-import { PUBLIC_BILLING_PLAN, SIGNUP_TERMS_VERSION, TERMS_CONSENT_ERROR, SIGNUP_TTL_MS, SIGNUP_RATE_WINDOW_MS, SIGNUP_POST_MAX, SIGNUP_SLUG_MAX, signupPublicConfig, signupFieldProblems, signupWantsSms, suggestedSlug, checkoutParams, trialSubscriptionParams, isSignupCheckout, signupSessionProblem, verifyTurnstile, normSignupEmail, normalizeSignupPhone, bookingPreviewUrl } from "./signup.js";
+import { SAAS_NOTICE_VERSION, SAAS_NOTICE_AUDIT_ACTION, PUBLIC_BILLING_PLAN, SIGNUP_TERMS_VERSION, TERMS_CONSENT_ERROR, SIGNUP_TTL_MS, SIGNUP_RATE_WINDOW_MS, SIGNUP_POST_MAX, SIGNUP_SLUG_MAX, signupPublicConfig, signupFieldProblems, signupWantsSms, suggestedSlug, checkoutParams, trialSubscriptionParams, isSignupCheckout, signupSessionProblem, verifyTurnstile, normSignupEmail, normalizeSignupPhone, bookingPreviewUrl } from "./signup.js";
 import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./drivers.js";
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";

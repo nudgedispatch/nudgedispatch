@@ -15,6 +15,15 @@ export const SIGNUP_PRIVACY_URL = "https://nudgedispatch.com/privacy.html";
 // Bumped for the 15-ride trial Terms (Section 7 trial bullets, in-app cancellation). Match the published Terms when they go live.
 export const SIGNUP_TERMS_VERSION = "nudgedispatch.com/terms.html#2026-11-17-trial";
 export const TERMS_CONSENT_ERROR = "Please agree to the Terms of Service and Privacy Policy.";
+
+// SaaS notice at signup (Jesse, Dec 9, 2026): Nudge is dispatch software; suggested rates are optional.
+// New self-serve signups must tick the box on step 3. Stored like the Terms consent (time + wording
+// version), in admin_audit so no D1 migration is needed. Existing companies are never asked or blocked.
+export const SAAS_NOTICE_VERSION = "v1";
+export const SAAS_NOTICE_TEXT = "Nudge is dispatch software. You set your own prices. Suggested rates are optional and based on the city and options you pick.";
+export const SAAS_NOTICE_CHECKBOX = "I understand that Nudge is dispatch software only, that I set my own prices, and that any suggested rates are optional.";
+export const SAAS_NOTICE_ERROR = "Please confirm you understand that Nudge is dispatch software only, that you set your own prices, and that any suggested rates are optional.";
+export const SAAS_NOTICE_AUDIT_ACTION = "signup.saas_notice_accepted";
 export const SIGNUP_TTL_MS = 24 * 60 * 60 * 1000;
 export const SOLO_MONTHLY_CENTS = 3900;
 export const SOLO_SETUP_CENTS = 29900; // advertised price; waived for self-serve
@@ -137,6 +146,7 @@ export function signupFieldProblems(body) {
   }
   if (body.slugPermanentConfirmed !== true) return "Please confirm you understand the company code can't be changed.";
   if (body.termsAccepted !== true) return TERMS_CONSENT_ERROR;
+  if (body.saasNoticeAccepted !== true) return SAAS_NOTICE_ERROR;
   const address = String(body.address || "").trim();
   if (address.length > 200) return "Use 200 characters or fewer for the address.";
   const businessPhone = phoneProblem(body.businessPhone, "business phone");
@@ -195,6 +205,9 @@ export function signupPublicConfig(env) {
     termsUrl: SIGNUP_TERMS_URL,
     privacyUrl: SIGNUP_PRIVACY_URL,
     termsVersion: SIGNUP_TERMS_VERSION,
+    saasNoticeText: SAAS_NOTICE_TEXT,
+    saasNoticeCheckbox: SAAS_NOTICE_CHECKBOX,
+    saasNoticeVersion: SAAS_NOTICE_VERSION,
     bookingHost: SIGNUP_BOOKING_HOST,
     slugPermanentNote: SLUG_PERMANENT_NOTE,
     themePresets: THEME_PRESETS,

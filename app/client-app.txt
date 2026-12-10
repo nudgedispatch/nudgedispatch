@@ -2755,6 +2755,8 @@ async function renderAdminCompany(gen, companyId) {
 }
 
 // ---- Rate sheet editor (More > Rates & instant quotes), draft Nov 10, 2026 ----
+// Fleets of up to 15 vehicles (Jesse, Dec 9, 2026). Server limit: LIMITS.vehicles in quote-engine.js.
+const RS_MAX_VEHICLES = 15;
 const RS_BLANK_VEHICLE = () => ({ name: "", seats: "", base: "", perMile: "", minimum: "", hourlyRate: "", minHours: "", blockMinutes: "", blockPrice: "" });
 const RS_BLANK_FARE = (n) => ({ place: "", placeKeywords: "", area: "", areaKeywords: "", prices: Array.from({ length: n }, () => ({ oneWay: "", roundTrip: "" })) });
 
@@ -2840,7 +2842,7 @@ function rsEditorHtml(rs, distanceOn) {
       <h2>Vehicles</h2>
       <p class="sub">Distance trips: base fare + per mile, at least the trip minimum. Hourly: rate x hours, at least the minimum hours.</p>
       ${vehicles}
-      ${rs.vehicles.length < 6 ? `<button type="button" class="btn ghost full" id="add-vehicle">Add a vehicle</button>` : ""}
+      ${rs.vehicles.length < RS_MAX_VEHICLES ? `<button type="button" class="btn ghost full" id="add-vehicle">Add a vehicle</button>` : `<p class="muted" id="vehicle-cap-note">You can add up to ${RS_MAX_VEHICLES} vehicles.</p>`}
     </section>
     <section class="card">
       <h2>Flat fares</h2>
@@ -3067,7 +3069,7 @@ function wireApproveBlock(root) {
 
 async function renderRateSheet(gen) {
   setTabs(true);
-  shell(`<p class="muted"><a href="#/settings">More</a></p><h1>Rates &amp; instant quotes</h1><div id="box" class="muted">Loading\u2026</div><div id="airbox"></div>`);
+  shell(`<p class="muted"><a href="#/settings">More</a></p><h1>Rates &amp; instant quotes</h1><p class="note saas-notice" id="rates-saas-notice">Nudge is dispatch software. You set your own prices. Suggested rates are optional and based on the city and options you pick.</p><div id="box" class="muted">Loading\u2026</div><div id="airbox"></div>`);
   const result = await api("/api/rate-sheet");
   if (gen !== renderGen) return;
   const box = document.querySelector("#box");

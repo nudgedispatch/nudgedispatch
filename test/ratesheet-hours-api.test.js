@@ -130,3 +130,39 @@ test("hours entered on a one-way quote price it by the hour: owner Try a quote, 
     await rm(persistTo, { recursive: true, force: true });
   }
 });
+
+test("rate sheet API: saves 15 vehicles with flat-fare prices for each, public booking lists all 15, 16 refused", { timeout: 180000 }, async () => {
+  const persistTo = await mkdtemp(join(tmpdir(), "nudge-ratesheet-cap-"));
+  let worker;
+  try {
+    await applyMigrations(persistTo);
+    worker = await unstable_dev("app/index.js", {
+      config: "wrangler.toml", local: true, persist: true, persistTo, logLevel: "error",
+      vars: { ADMIN_TOKEN: ADMIN, SMS_MODE: "off" },
+      experimental: { disableExperimentalWarning: true, watch: false, forceLocal: true },
+    });
+    const session = await openOwner(worker, "fleet15@example.test", "Fifteen Car Limo");
+    const vehicles = Array.from({ length: 15 }, (_, i) => ({ name: `Vehicle ${i + 1}`, seats: 3 + (i % 8), base: "10", perMile: "3" }));
+    const prices = vehicles.map((_, i) => ({ oneWay: String(100 + i) }));
+    const saved = await call(worker, "/api/rate-sheet", { method: "PUT", session, body: { enabled: true, rateSheet: { vehicles, flatFares: [{ place: "ATL Airport", placeKeywords: "atl", prices }] } } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(saved.data.rateSheet.vehicles.length, 15);
+    const farePrices = saved.data.rateSheet.flatFares[0].prices;
+    vehicles.forEach((v, i) => assert.equal(Number(farePrices[v.name].oneWay), 100 + i, v.name));
+
+    const reload = await call(worker, "/api/rate-sheet", { session });
+    assert.equal(reload.data.rateSheet.vehicles.length, 15);
+
+    const slug = (await call(worker, "/api/settings", { session })).data.settings.bookingSlug;
+    const info = await call(worker, `/api/public/book/${encodeURIComponent(slug)}`);
+    const pub = info.data.quoteInfo || info.data.quotes || info.data;
+    assert.equal((pub.vehicles || []).length, 15, JSON.stringify(info.data).slice(0, 400));
+
+    const tooMany = await call(worker, "/api/rate-sheet", { method: "PUT", session, body: { enabled: true, rateSheet: { vehicles: [...vehicles, { name: "Vehicle 16", seats: 4, base: "10", perMile: "3" }], flatFares: [] } } });
+    assert.equal(tooMany.status, 400);
+    assert.equal(tooMany.data.error, "Use up to 15 vehicles.");
+  } finally {
+    if (worker) await worker.stop();
+    await rm(persistTo, { recursive: true, force: true });
+  }
+});

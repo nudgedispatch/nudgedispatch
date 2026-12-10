@@ -147,6 +147,7 @@ try {
   await shot(page, "05-signup-confirm");
   await page.check("#slugPermanentConfirmed");
   await page.check("#termsAccepted");
+  await page.check("#saasNoticeAccepted");
   await shot(page, "06-signup-confirm-checked");
 
   const started = await call(worker, "/api/signup", {
@@ -161,6 +162,7 @@ try {
       bookingSlug: "peach-state-cars",
       termsAccepted: true,
       slugPermanentConfirmed: true,
+      saasNoticeAccepted: true,
       themeColor: "#0f1c2e",
       logoDataUrl: LOGO_DATA_URL,
     },
