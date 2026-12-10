@@ -2268,6 +2268,20 @@ async function loadAssistedCard(gen, note, ok) {
   };
 }
 
+// Calendar subscribe links. webcal: only opens in Apple's calendar apps; Android and Windows have no handler
+// ("unable to open link"). Google Calendar takes the webcal URL as a cid parameter.
+function calendarIsApple() {
+  const ua = navigator.userAgent || "";
+  const iPadOs = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  return /iPhone|iPad|iPod/.test(ua) || iPadOs || (/Macintosh/.test(ua) && !/Android/.test(ua));
+}
+function calendarAddLinksHtml(webcal) {
+  if (!webcal) return "";
+  const google = `<a class="btn ghost" id="cal-google" href="https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>`;
+  const apple = calendarIsApple() ? `<a class="btn ghost" id="cal-webcal" href="${esc(webcal)}">Open in Apple Calendar</a>` : "";
+  return calendarIsApple() ? apple + google : google;
+}
+
 // Calendar link (owner only, migration 0029). The full link is shown once, when it is made; only a hash is kept.
 function calendarWhen(ms) {
   return ms ? new Date(ms).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET" : "";
@@ -2283,8 +2297,8 @@ async function loadCalendarCard(gen, created) {
   card.innerHTML = `<h2>Calendar link</h2>
     <p class="sub">See your confirmed rides in Google Calendar, Apple Calendar or Outlook. Anyone with the link can see ride times, addresses, passenger first names and driver names (never phone numbers or emails), so treat it like a password. Your calendar app refreshes it on its own, usually every few hours.</p>
     ${url ? `<label class="full">Your private link (shown once)<input id="cal-url" readonly value="${esc(url)}" autocomplete="off" spellcheck="false"></label>
-      <div class="actions"><button class="btn" type="button" id="cal-copy">Copy link</button><a class="btn ghost" id="cal-webcal" href="${esc(webcal)}">Open in Apple Calendar</a></div>
-      <p class="sub">Google Calendar: on a computer, Other calendars, +, From URL, paste the link. Outlook: Add calendar, Subscribe from web.</p>` : ""}
+      <div class="actions"><button class="btn" type="button" id="cal-copy">Copy link</button>${calendarAddLinksHtml(webcal)}</div>
+      <p class="sub">${calendarIsApple() ? "" : "On Android you can also open calendar.google.com, then Other calendars, +, From URL, and paste the copied link. "}Outlook: Add calendar, Subscribe from web.</p>` : ""}
     ${r.data.active
       ? `<p class="sub" id="cal-state">${url ? "The link is on." : "A link is on, made " + esc(calendarWhen(r.data.createdAt)) + "."}${r.data.lastUsedAt ? " Last opened " + esc(calendarWhen(r.data.lastUsedAt)) + "." : " Not opened yet."}</p>
          <div class="actions"><button class="btn ghost" type="button" id="cal-new">Make a new link</button><button class="btn ghost" type="button" id="cal-off">Turn it off</button></div>`

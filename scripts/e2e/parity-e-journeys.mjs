@@ -85,7 +85,14 @@ try {
     await page.waitForSelector("#cal-url", { timeout: 10000 });
     const url1 = await page.inputValue("#cal-url");
     assert.match(url1, /\/cal\/[A-Za-z0-9_-]{43}\.ics$/);
-    assert.match(await page.getAttribute("#cal-webcal", "href"), /^webcal:\/\//);
+    // Android phone: Google Calendar link (new tab), no webcal: Apple button (Android can't open webcal:).
+    assert.equal(await page.$("#cal-webcal"), null, "no Apple button on Android");
+    const g = await page.getAttribute("#cal-google", "href");
+    assert.equal(g, "https://calendar.google.com/calendar/r?cid=" + encodeURIComponent(url1.replace(/^https?:/, "webcal:")));
+    assert.equal(await page.getAttribute("#cal-google", "target"), "_blank");
+    assert.match(await page.getAttribute("#cal-google", "rel"), /noopener/);
+    assert.equal(await page.evaluate(() => document.querySelector("#cal-card .actions").lastElementChild.id), "cal-google");
+    assert.match(await page.textContent("#cal-card"), /On Android you can also open calendar\.google\.com, then Other calendars, \+, From URL/);
     const feed1 = await (await fetch(url1.replace(/^https?:\/\/[^/]+/, base))).text();
     assert.ok(feed1.startsWith("BEGIN:VCALENDAR"));
     await noSideScroll("cal-on"); await shot("2-cal-on");
@@ -105,7 +112,27 @@ try {
     await noSideScroll("cal-turned-off"); await shot("3-cal-off-again");
     await ctx.close();
   }
-  console.log("parity-e journeys: passed at 360px and 412px (screens in " + out + ")");
+  // iPhone and Mac: the Apple button is offered first, then Google.
+  for (const [label, ua] of [["iphone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"], ["mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"]]) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, serviceWorkers: "block", userAgent: ua });
+    await ctx.addCookies([{ name: "nudge_session", value: session.cookie.slice(session.cookie.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    page.on("dialog", (d) => d.accept());
+    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#cal-card:not([hidden])", { timeout: 10000 });
+    await page.click((await page.$("#cal-new")) ? "#cal-new" : "#cal-on");
+    await page.waitForSelector("#cal-url", { timeout: 10000 });
+    const ids = await page.evaluate(() => [...document.querySelectorAll("#cal-card .actions a")].map((a) => a.id));
+    assert.deepEqual(ids, ["cal-webcal", "cal-google"], label + ": Apple first, then Google");
+    assert.match(await page.getAttribute("#cal-webcal", "href"), /^webcal:\/\//);
+    assert.doesNotMatch(await page.textContent("#cal-card"), /On Android/);
+    const w = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }));
+    assert.ok(w.doc <= w.win + 1, label + ": sideways scroll");
+    await page.screenshot({ path: join(out, `${label}-cal-on.png`), fullPage: true });
+    await ctx.close();
+  }
+  console.log("parity-e journeys: passed at 360px and 412px, plus iPhone and Mac calendar buttons (screens in " + out + ")");
 } finally {
   if (browser) await browser.close();
   if (worker) await worker.stop();
