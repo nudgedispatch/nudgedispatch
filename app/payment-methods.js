@@ -7,6 +7,8 @@
 //   Venmo     https://venmo.com/user?txn=pay&amount=125.00&note=Invoice%20TGS-1001
 //   PayPal    https://paypal.me/user/125.00USD          (paypal.me names: letters/numbers, max 20)
 //             https://www.paypal.com/biz/profile/user   (business profiles: no amount prefill)
+//             https://paypal.biz/user                   (short link that redirects to the business profile
+//                                                        with the same name, checked Dec 2026; stored as biz:user)
 //   Zelle     no public pay link, so the handle is shown with a copy button.
 
 export const PAY_KINDS = ["cash", "cashapp", "zelle", "venmo", "paypal"];
@@ -17,7 +19,7 @@ const CASHTAG_RE = /^(?=.*[A-Za-z])[A-Za-z0-9_]{1,20}$/;
 const VENMO_RE = /^[A-Za-z0-9_-]{1,30}$/;
 const PAYPAL_RE = /^[A-Za-z0-9]{1,20}$/;
 const PAYPAL_BIZ_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const PAYPAL_ERROR = "Enter your PayPal.Me name or your paypal.com/biz/profile link.";
+const PAYPAL_ERROR = "Enter your PayPal.Me name or your paypal.biz or paypal.com/biz/profile link.";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function emptyPaymentMethods() {
@@ -56,7 +58,8 @@ export function normalizeHandle(kind, raw) {
   }
   if (kind === "paypal") {
     const bizStored = /^biz:(.*)$/i.exec(value);
-    const bizUrl = /^(?:https?:\/\/)?(?:www\.)?paypal\.com\/biz\/profile\/([^/?#]+)\/?(?:[?#].*)?$/i.exec(value);
+    const bizUrl = /^(?:https?:\/\/)?(?:www\.)?paypal\.com\/biz\/profile\/([^/?#]+)\/?(?:[?#].*)?$/i.exec(value)
+      || /^(?:https?:\/\/)?(?:www\.)?paypal\.biz\/([^/?#]+)\/?(?:[?#].*)?$/i.exec(value);
     if (bizStored || bizUrl) {
       const user = bizStored ? bizStored[1] : bizUrl[1];
       if (!PAYPAL_BIZ_RE.test(user)) return { handle: "", error: PAYPAL_ERROR };
@@ -97,7 +100,7 @@ export function validatePaymentMethods(input) {
     const { handle, error } = normalizeHandle(kind, entry.handle);
     if (error) return { methods: null, error };
     if (on && kind !== "cash" && !handle) {
-      const what = { cashapp: "$cashtag", zelle: "Zelle phone or email", venmo: "Venmo @username", paypal: "PayPal.Me name or paypal.com/biz/profile link" }[kind];
+      const what = { cashapp: "$cashtag", zelle: "Zelle phone or email", venmo: "Venmo @username", paypal: "PayPal.Me name or paypal.biz or paypal.com/biz/profile link" }[kind];
       return { methods: null, error: `Enter your ${what}, or turn ${PAY_LABELS[kind]} off.` };
     }
     methods[kind] = { on, handle };
