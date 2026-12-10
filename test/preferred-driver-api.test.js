@@ -238,7 +238,7 @@ test("auto-assign: approval uses the preferred driver, warns instead of falling 
     assert.equal(made.data.ride.driverUserId, ana, "next available driver (alphabetical: Ana)");
     assert.equal(made.data.driverFellBack, true);
     assert.match(made.data.driverWarning, /Sam/);
-    made = await mk({ date: freeDay, driverUserId: ana });
+    made = await mk({ date: freeDay, driverUserId: ana, force: true });
     assert.equal(made.data.ride.driverUserId, ana, "dispatcher override");
     assert.equal(made.data.autoAssigned, false);
     made = await mk({ date: etDay(13), driverUserId: "" });

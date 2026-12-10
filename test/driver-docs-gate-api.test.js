@@ -70,7 +70,7 @@ test("assignment gate on every path, switch off and on; owners exempt; cleared d
       check(res, 201, "createRide explicit");
       // 2. updateRide driver change (and nothing else on the ride changes when refused)
       const base = await mkRide({ date: day, driverUserId: "" });
-      res = await call(worker, "/api/rides/" + base.data.ride.id, { method: "PATCH", session: S, body: { driverUserId: ana.id, fare: "99" } });
+      res = await call(worker, "/api/rides/" + base.data.ride.id, { method: "PATCH", session: S, body: { driverUserId: ana.id, fare: "99", force: true } });
       check(res, 200, "updateRide");
       if (expectBlocked) {
         const after = (await call(worker, "/api/rides/" + base.data.ride.id, { session: S })).data.ride;
