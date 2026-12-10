@@ -24,8 +24,10 @@ async function loadConciergeCard(gen) {
     <label class="check"><input type="checkbox" id="cb-drivers"${n.showDrivers ? " checked" : ""}> Let concierges ask for one of my drivers by name (first name, last initial and vehicle)</label>
     ${n.acceptBookings ? "" : `<label class="check"><input type="checkbox" id="cb-terms"> I agree to pay concierges the commission above on completed concierge rides.</label>`}
     <button class="btn full" type="button" id="cb-save">Save concierge settings</button>
-    <p class="err" id="cb-msg"></p>`;
+    <p class="err" id="cb-msg"></p>
+    <div id="cb-owed" class="cbx-owed"></div>`;
   card.hidden = false;
+  paintConciergeOwed(gen);
   const msg = card.querySelector("#cb-msg");
   card.querySelector("#cb-save").onclick = async () => {
     const terms = card.querySelector("#cb-terms");
@@ -117,4 +119,38 @@ async function paintConciergeInbox(gen) {
     if (acc) { state.ridesNotice = d.data.message || "Concierge ride accepted. It's in your rides with the price locked."; route(); return; }
     paintConciergeInbox(gen);
   };
+}
+
+// Part C: the driver the concierge asked for. Busy rule (platform setting): "return" sends the request back to the
+// concierge; "assign" lets you accept with another driver and the concierge is told.
+function cbInboxDriverHtml(q, roster) {
+  const d = q.requestedDriver;
+  if (!d) return "";
+  const busy = !!q.requestedBusy;
+  const others = (roster || []).filter((m) => m.id !== d.id);
+  const swap = q.busyMode === "assign" && roster
+    ? `<label class="full">Another driver<select data-cb-drv2="${esc(q.id)}"><option value="">Choose a driver</option>${others.map((m) => `<option value="${esc(m.id)}">${esc(m.name || "Driver")}</option>`).join("")}</select></label>`
+    : "";
+  return `<p class="cbx-req">★ The concierge asked for <b>${esc(d.name)}</b>${d.vehicle ? " · " + esc(d.vehicle) : ""}</p>
+    ${busy ? `<p class="note">${esc(q.requestedBusy)}.</p>` : ""}
+    <label class="check"><input type="checkbox" data-cb-busy="${esc(q.id)}"${busy ? " checked" : ""}> ${esc(d.name)} is busy${q.busyMode === "assign" ? " (accept with another driver; the concierge is told)" : " (Accept sends it back to the concierge)"}</label>${swap}`;
+}
+function cbInboxDriverBody(box, id) {
+  const busy = box.querySelector(`[data-cb-busy="${id}"]`);
+  if (!busy || !busy.checked) return {};
+  const other = box.querySelector(`[data-cb-drv2="${id}"]`);
+  return other && other.value ? { requestedBusy: true, driverUserId: other.value } : { requestedBusy: true };
+}
+
+// More card: what this company owes concierges this month (completed rides only). Records only; Nudge moves no money.
+async function paintConciergeOwed(gen) {
+  const box = document.querySelector("#cb-owed");
+  if (!box) return;
+  const r = await api("/api/concierge-earnings");
+  if (gen !== undefined && gen !== renderGen) return;
+  if (!r.data.ok || !r.data.totals.rides) { box.innerHTML = ""; return; }
+  const t = r.data.totals;
+  box.innerHTML = `<h3>Concierge commission this month</h3>
+    <p class="sub">You owe ${esc(t.commission)} on ${esc(t.rides)} completed concierge ${t.rides === 1 ? "ride" : "rides"} (fares ${esc(t.fares)}). Pay each concierge directly.</p>
+    ${r.data.concierges.map((c) => `<div class="row"><span>${esc(c.concierge)} · ${esc(c.hotel)} · ${esc(c.rides)} ${c.rides === 1 ? "ride" : "rides"}</span><b>${esc(c.commission)}</b></div>`).join("")}`;
 }

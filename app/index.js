@@ -3274,8 +3274,11 @@ const CB_DEPS = {
   json, fail, isResponse, readJson, str, normEmail, readCookie, sha256Hex, safeEqual, randomToken, hashPassword, verifyPassword, dummyVerify,
   passwordProblem, loginLocked, noteFailure, clearFailures, PASSWORD_KDF, requireAdmin, writeAudit, authed, ownerOnly, routingProvider, limitHit,
   cbCompanyOpen, todayIso, loadRateSheet, loadBookingSettings, fleetClassSet, offeredVehicles, readTrip, quoteTrip, bookingQuoteJson, inBackground,
-  pushToUser, companyTrial, trialBlocked, parseFare, scheduleDriverFor, autoRestoreClient, queueRideAlert, phonesMatch
+  pushToUser, companyTrial, trialBlocked, parseFare, scheduleDriverFor, autoRestoreClient, queueRideAlert, phonesMatch, driverAssignBlock, activeDriver, driverClash
 };
+// Part C hooks: driver picker, favorites, busy-driver rule, commission ledger.
+const CB_EXTRAS = makeCbExtras(CB_DEPS);
+Object.assign(CB_DEPS, { cbSearchExtras: CB_EXTRAS.cbSearchExtras, cbCheckDriver: CB_EXTRAS.cbCheckDriver, cbPickDriver: CB_EXTRAS.cbPickDriver, cbInboxExtras: CB_EXTRAS.cbInboxExtras, cbRoster: CB_EXTRAS.rosterFor });
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
   const url = new URL(request.url);
@@ -3322,6 +3325,12 @@ async function handleApi(request, env) {
     if (cbReqMatch && !cbReqMatch[2] && method === "GET") return cbGet(request, env, CB_DEPS, cbReqMatch[1]);
     if (cbReqMatch && cbReqMatch[2] && method === "POST") return cbCancel(request, env, CB_DEPS, cbReqMatch[1]);
     if (path === "/api/concierge-inbox" && method === "GET") return ownerInbox(request, env, CB_DEPS);
+    if (path === "/api/concierge/favorites" && method === "GET") return cbFavorites(request, env, CB_DEPS);
+    if (path === "/api/concierge/favorites" && method === "POST") return cbFavoriteAdd(request, env, CB_DEPS);
+    const cbFavMatch = /^\/api\/concierge\/favorites\/([0-9a-f-]{36})$/.exec(path);
+    if (cbFavMatch && method === "DELETE") return cbFavoriteRemove(request, env, CB_DEPS, cbFavMatch[1]);
+    if (path === "/api/concierge/earnings" && method === "GET") return cbEarnings(request, env, CB_DEPS);
+    if (path === "/api/concierge-earnings" && method === "GET") return ownerCbEarnings(request, env, CB_DEPS);
     const cbInboxMatch = /^\/api\/concierge-inbox\/([0-9a-f-]{36})\/(accept|decline)$/.exec(path);
     if (cbInboxMatch && method === "POST") return cbInboxMatch[2] === "accept" ? ownerAccept(request, env, CB_DEPS, cbInboxMatch[1]) : ownerDecline(request, env, CB_DEPS, cbInboxMatch[1]);
     if (path === "/api/admin/invites" && method === "POST") return adminInvite(request, env);
@@ -5766,6 +5775,7 @@ async function setRideStatus(request, env, id, status) {
   const now = Date.now();
   await env.DB.prepare("UPDATE rides SET status = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(status, now, user.companyId, id).run();
   if (status === "cancelled" && existing.status !== "cancelled") await snapshotRide(env, user, id, "cancelled");
+  if (status === "cancelled" && existing.status !== "cancelled") await CB_EXTRAS.cbLedger(env, id, user.companyId, "void");
   if (status === "cancelled" && existing.status !== "cancelled" && existing.driver_user_id) queueRideAlert(request, env, user, id, existing.driver_user_id, "cancelled");
   const row = await ownedRide(env, user, id);
   return json({ ok: true, ride: row ? rideJson(row, user.role) : null });
@@ -5860,6 +5870,9 @@ async function applyProgress(env, user, existing, step, from, undo) {
   await logProgress(env, user, existing, step, undo);
   // Trip report (migration 0025): driving time starts at En route / Picked up; Completed writes the trip record.
   await recordRideStep(env, user, existing, step, undo);
+  // Concierge commission ledger: earned when a concierge ride completes, void if that is undone. Never fails the step.
+  if (!undo && step === "Completed") await CB_EXTRAS.cbLedger(env, existing.id, companyId, "earn");
+  if (undo && current === "Completed") await CB_EXTRAS.cbLedger(env, existing.id, companyId, "void");
   const row = await ownedRide(env, user, existing.id);
   if (!undo && step === "Arrived" && row) {
     try {
@@ -7470,6 +7483,7 @@ function base64Bytes(b64) {
 
 // src/shell.ts
 import { cbSearch, cbSend, cbList, cbGet, cbCancel, ownerInbox, ownerAccept, ownerDecline, runCbExpiry } from "./concierge-booking-api.js";
+import { makeCbExtras, cbFavorites, cbFavoriteAdd, cbFavoriteRemove, cbEarnings, ownerCbEarnings } from "./concierge-extras-api.js";
 import indexHtml from "./index.html";
 import appCss from "./app.css";
 import appJsMain from "./client-app.txt";

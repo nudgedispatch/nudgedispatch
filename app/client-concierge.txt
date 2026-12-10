@@ -29,6 +29,7 @@ async function api(path, options = {}) {
 }
 function view(html) {
   const v = document.querySelector("#view");
+  v.onclick = null;
   v.innerHTML = html;
   return v;
 }
@@ -450,6 +451,106 @@ async function paintTodayList(gen) {
     if (gen === cb.gen && again.data.ok && JSON.stringify(again.data.requests.map((q) => q.id + q.status + q.label)) !== JSON.stringify(all.map((q) => q.id + q.status + q.label))) route();
   }, 30000));
 }
+
+
+// ---------- Part C: driver picker, favorite drivers, earnings ----------
+// Favorites on New ride: tapping one preselects that driver on their company's card. Optional; never changes the price.
+async function paintFavChips(box) {
+  if (!box) return;
+  const gen = cb.gen;
+  const r = await api("/api/concierge/favorites", { quiet: true });
+  if (gen !== cb.gen || !r.data.ok || !r.data.favorites.length) { box.innerHTML = ""; return; }
+  cb.favorites = r.data.favorites;
+  const paint = () => {
+    box.innerHTML = `<p class="cb-sub">Favorite drivers (optional)</p><div class="cb-chips" id="favs">${cb.favorites.map((f) => {
+      const on = cb.favPick && cb.favPick.driverId === f.driverId;
+      return `<button type="button" class="cb-chip${on ? " on" : ""}" data-fav="${esc(f.driverId)}" aria-pressed="${on}">★ ${esc(f.name)} · ${esc(f.companyName)}</button>`;
+    }).join("")}</div>`;
+  };
+  paint();
+  box.onclick = (e) => {
+    const b = e.target.closest("[data-fav]");
+    if (!b) return;
+    const f = cb.favorites.find((x) => x.driverId === b.dataset.fav);
+    cb.favPick = cb.favPick && cb.favPick.driverId === f.driverId ? null : { driverId: f.driverId, companyId: f.companyId, name: f.name };
+    paint();
+  };
+}
+
+function driverPickerHtml(c, selected) {
+  if (c.drivers === null) return `<p class="cb-sub">${esc(c.name)} assigns the driver.</p>`;
+  if (!c.drivers || !c.drivers.length) return "";
+  const sel = c.drivers.find((d) => d.id === selected);
+  const options = c.drivers.map((d) => `<option value="${esc(d.id)}"${d.id === selected ? " selected" : ""}>${d.favorite ? "★ " : ""}${esc(d.name)}${d.vehicle ? " · " + esc(d.vehicle) : ""}</option>`).join("");
+  return `<div class="cb-driver"><label>Driver<select data-driver-select><option value="">Any available driver</option>${options}</select></label>
+    <button type="button" class="cb-star${sel && sel.favorite ? " on" : ""}" data-star aria-label="${sel && sel.favorite ? "Remove from favorites" : "Save as a favorite"}" aria-pressed="${!!(sel && sel.favorite)}"${sel ? "" : " disabled"}>★</button></div>
+    ${sel && cb.favPick && cb.favPick.driverId === sel.id ? `<p class="cb-sub cb-presel">★ Preselected from your favorites</p>` : ""}`;
+}
+function paintDriverPickers(v, s, onlyId, keep) {
+  if (!v.dataset.cbDrivers) {
+    v.dataset.cbDrivers = "1";
+    v.addEventListener("change", (e) => {
+      const sel = e.target.closest("[data-driver-select]");
+      if (!sel) return;
+      const card = sel.closest("[data-co]");
+      const c = cb.search && cb.search.companies.find((x) => x.id === card.dataset.co);
+      if (c) card.querySelector("[data-drivers]").innerHTML = driverPickerHtml(c, sel.value);
+    });
+    v.addEventListener("click", async (e) => {
+      const star = e.target.closest("[data-star]");
+      if (!star) return;
+      const card = star.closest("[data-co]");
+      const c = cb.search && cb.search.companies.find((x) => x.id === card.dataset.co);
+      if (!c) return;
+      const id = card.querySelector("[data-driver-select]").value;
+      const d = c.drivers.find((x) => x.id === id);
+      if (!d) return;
+      star.disabled = true;
+      const r = d.favorite
+        ? await api("/api/concierge/favorites/" + encodeURIComponent(id), { method: "DELETE" })
+        : await api("/api/concierge/favorites", { method: "POST", body: { driverId: id, companyId: c.id } });
+      if (!r.data.ok) { star.disabled = false; return showError("#err", r.data.error || "Could not save."); }
+      for (const co of cb.search.companies) for (const x of co.drivers || []) if (x.id === id) x.favorite = !d.favorite;
+      card.querySelector("[data-drivers]").innerHTML = driverPickerHtml(c, id);
+    });
+  }
+  for (const c of s.companies) {
+    if (onlyId && c.id !== onlyId) continue;
+    const slot = v.querySelector(`[data-drivers="${c.id}"]`);
+    if (!slot) continue;
+    let selected = onlyId ? keep || "" : "";
+    if (!onlyId && cb.favPick && cb.favPick.companyId === c.id && (c.drivers || []).some((d) => d.id === cb.favPick.driverId)) selected = cb.favPick.driverId;
+    slot.innerHTML = driverPickerHtml(c, selected);
+  }
+  if (!onlyId && cb.favPick && !s.companies.some((c) => c.id === cb.favPick.companyId && (c.drivers || []).some((d) => d.id === cb.favPick.driverId))) {
+    showError("#err", `${cb.favPick.name}'s company isn't available for this trip. Any available driver is used.`);
+  }
+}
+
+SCREENS.earnings = async function renderEarnings(gen, month) {
+  view(`<section><h1>Your earnings</h1><p class="muted">Loading…</p></section>`);
+  const m = /^\d{4}-\d{2}$/.test(month || "") ? month : "";
+  const r = await api("/api/concierge/earnings" + (m ? "?month=" + m : ""));
+  if (gen !== cb.gen) return;
+  if (!r.data.ok) { view(`<section class="cb-wrap"><p class="err">${esc(r.data.error || "Could not load earnings.")}</p></section>`); return; }
+  const e = r.data;
+  const label = (ym) => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+  const months = e.months.map((ym) => `<button type="button" class="cb-chip${ym === e.month ? " on" : ""}" data-month="${esc(ym)}" aria-pressed="${ym === e.month}">${esc(label(ym))}</button>`).join("");
+  const cards = e.companies.map((c) => `<div class="cb-card"><div class="cb-row cb-spread"><h3>${esc(c.name)}</h3><div class="cb-price">${esc(c.commission)}</div></div>
+    <p class="cb-sub">${esc(c.rides)} completed ${c.rides === 1 ? "ride" : "rides"} · fares ${esc(c.fares)}</p>
+    <div class="cb-scroll"><table class="cb-table"><thead><tr><th>Date</th><th>Guest</th><th class="num">Fare</th><th class="num">Your commission</th></tr></thead><tbody>
+    ${c.lines.map((l) => `<tr class="${l.status === "void" ? "cb-void" : ""}"><td>${esc(l.date)}</td><td>${esc(l.guest)}${l.status === "void" ? " · not counted" : ""}</td><td class="num">${esc(l.fare)}</td><td class="num">${esc(l.commission)}</td></tr>`).join("")}
+    </tbody></table></div></div>`).join("");
+  const v = view(`<section><h1>Your earnings</h1>
+    <p class="muted">What companies owe ${esc(cb.me.concierge.short)} for completed rides. ${esc(e.rule)}. Each company pays you directly; Nudge records what is owed and never moves money.</p>
+    <div class="cb-chips" id="months">${months}</div>
+    <div class="cb-tiles"><div class="cb-card"><p class="cb-sub">Completed rides</p><div class="cb-price">${esc(e.totals.rides)}</div></div>
+      <div class="cb-card"><p class="cb-sub">Fares booked</p><div class="cb-price">${esc(e.totals.fares)}</div></div>
+      <div class="cb-card"><p class="cb-sub">Your commission</p><div class="cb-price">${esc(e.totals.commission)}</div></div></div>
+    ${e.upcoming ? `<p class="cb-sub">${esc(e.upcoming)} accepted ${e.upcoming === 1 ? "ride is" : "rides are"} still upcoming. They count once completed.</p>` : ""}
+    ${cards || `<p class="cb-list-empty">No completed concierge rides this month yet.</p>`}</section>`);
+  v.querySelector("#months").onclick = (ev) => { const b = ev.target.closest("[data-month]"); if (b) location.hash = "#/earnings/" + b.dataset.month; };
+};
 
 document.querySelector("#tabs").onclick = (e) => {
   const b = e.target.closest("[data-go]");
