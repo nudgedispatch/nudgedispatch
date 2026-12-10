@@ -100,3 +100,12 @@ test("distance, month and test map points", () => {
   assert.equal(earnedMonth(Date.UTC(2026, 11, 1, 3)), "2026-11");
   assert.deepEqual(fakePoint("Somewhere @34.1,-84.2", "ab"), { lat: 34.1, lng: -84.2 });
 });
+
+test("concierge owner alert shows pickup day, time and city only", async () => {
+  const { conciergeAlertPayload } = await import("../app/concierge-booking-api.js");
+  const p = conciergeAlertPayload({ id: "r1", pickup_date: "2026-12-12", pickup_time: "14:30", trip_json: JSON.stringify({ pickup: "400 Avalon Blvd, Alpharetta, GA 30009", guestFirst: "Daniel", guestPhone: "4045550123" }) });
+  assert.equal(p.title, "Concierge request");
+  assert.equal(p.body, "Pickup Sat Dec 12, 2:30 PM · Alpharetta, GA");
+  assert.ok(!JSON.stringify(p).includes("Daniel"));
+  assert.ok(!JSON.stringify(p).includes("Avalon Blvd"));
+});

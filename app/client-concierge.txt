@@ -173,6 +173,284 @@ async function route() {
   return SCREENS[name](gen, m ? m[2] : "");
 }
 
+
+// ---------- Part B: New ride, compare companies, send, request status, Today ----------
+const VEHICLE_TYPES = [["any", "Any"], ["sedan", "Sedan"], ["suv", "SUV"], ["van", "Van"], ["sprinter", "Sprinter"], ["bus", "Bus"]];
+function todayEt() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+function blankTrip() {
+  return { guestFirst: "", guestInitial: "", guestPhone: "", pickup: cb.me ? cb.me.hotel.address : "", dropoff: "", stops: [], date: todayEt(), time: "", flight: "", passengers: 1, bags: 0, vehicleClass: "any" };
+}
+function clock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+function time12(t) {
+  const m = /^(\d{2}):(\d{2})$/.exec(t || "");
+  if (!m) return t || "";
+  const h = Number(m[1]);
+  return `${h % 12 || 12}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
+}
+function tripBody(t) {
+  return { guestFirst: t.guestFirst, guestInitial: t.guestInitial, guestPhone: t.guestPhone || "", pickup: t.pickup, dropoff: t.dropoff, stops: (t.stops || []).filter((x) => String(x).trim()), date: t.date, time: t.time, flight: t.flight, passengers: Number(t.passengers), bags: Number(t.bags), vehicleClass: t.vehicleClass };
+}
+function partyLine(t) {
+  return `${esc(t.passengers)} ${Number(t.passengers) === 1 ? "passenger" : "passengers"} · ${esc(t.bags)} ${Number(t.bags) === 1 ? "bag" : "bags"}${t.flight ? " · Flight " + esc(t.flight) : ""}`;
+}
+function stopsLine(stops) {
+  return stops && stops.length ? `<span>Stops</span><div>${stops.map((s) => esc(s)).join("<br>")}</div>` : "";
+}
+
+SCREENS.new = async function renderNew() {
+  if (!cb.trip) cb.trip = blankTrip();
+  const t = cb.trip;
+  const v = view(`<section class="cb-wrap"><h1>New ride</h1>
+    <p class="muted">${cb.parentId ? "Sending the same trip to another company. Check the details, then find companies." : "Book a guest's ride. Pickup starts as your hotel's address; you can change it."}</p>
+    <form class="fields" id="f" novalidate>
+      <div class="cb-two">
+        <label>Guest first name<input id="guestFirst" maxlength="40" autocomplete="off" value="${esc(t.guestFirst)}"></label>
+        <label>Last name initial<input id="guestInitial" maxlength="1" autocomplete="off" autocapitalize="characters" value="${esc(t.guestInitial)}"></label>
+      </div>
+      <label>Guest phone (optional)<input id="guestPhone" type="tel" inputmode="tel" maxlength="40" autocomplete="off" value="${esc(t.guestPhone)}" placeholder="${cb.parentId && cb.keepPhone ? "Kept from the first request" : "For the driver to reach the guest"}"></label>
+      <label>Pickup<input id="pickup" maxlength="200" autocomplete="off" value="${esc(t.pickup)}"></label>
+      <div id="stops"></div>
+      <button type="button" class="btn ghost" id="add-stop">Add a stop</button>
+      <label>Drop-off<input id="dropoff" maxlength="200" autocomplete="off" value="${esc(t.dropoff)}"></label>
+      <div class="cb-two">
+        <label>Date<input id="date" type="date" min="${esc(todayEt())}" value="${esc(t.date)}"></label>
+        <label>Pickup time<input id="time" type="time" value="${esc(t.time)}"></label>
+      </div>
+      <div class="cb-two">
+        <label>Passengers<select id="passengers">${Array.from({ length: 14 }, (_, i) => `<option${i + 1 === Number(t.passengers) ? " selected" : ""}>${i + 1}</option>`).join("")}</select></label>
+        <label>Bags<select id="bags">${Array.from({ length: 21 }, (_, i) => `<option${i === Number(t.bags) ? " selected" : ""}>${i}</option>`).join("")}</select></label>
+      </div>
+      <label>Flight number (optional)<input id="flight" maxlength="12" autocomplete="off" autocapitalize="characters" placeholder="e.g. DL 428" value="${esc(t.flight)}"></label>
+      <div><p class="cb-sub">Vehicle type</p><div class="cb-chips" id="vtype">${VEHICLE_TYPES.map(([k, l]) => `<button type="button" class="cb-chip${t.vehicleClass === k ? " on" : ""}" data-v="${k}" aria-pressed="${t.vehicleClass === k}">${l}</button>`).join("")}</div></div>
+      <div id="fav-chips"></div>
+      <p class="err" id="err" role="alert"></p>
+      <button class="btn full" type="submit">Find companies and prices</button>
+      ${cb.parentId ? `<button class="btn ghost full" type="button" id="fresh">Start a different trip instead</button>` : ""}
+    </form></section>`);
+  const read = () => {
+    for (const k of ["guestFirst", "guestInitial", "guestPhone", "pickup", "dropoff", "date", "time", "flight", "passengers", "bags"]) t[k] = v.querySelector("#" + k).value.trim();
+    t.stops = [...v.querySelectorAll("[data-stop]")].map((i) => i.value.trim());
+  };
+  const paintStops = () => {
+    v.querySelector("#stops").innerHTML = t.stops.map((s, i) => `<div class="cb-stop"><label>Stop ${i + 1}<input data-stop="${i}" maxlength="200" autocomplete="off" value="${esc(s)}"></label><button type="button" class="btn ghost" data-rm="${i}" aria-label="Remove stop ${i + 1}">Remove</button></div>`).join("");
+    v.querySelector("#add-stop").hidden = t.stops.length >= 5;
+  };
+  paintStops();
+  v.querySelector("#add-stop").onclick = () => { read(); t.stops.push(""); paintStops(); const last = v.querySelector(`[data-stop="${t.stops.length - 1}"]`); if (last) last.focus(); };
+  v.querySelector("#stops").onclick = (e) => { const b = e.target.closest("[data-rm]"); if (!b) return; read(); t.stops.splice(Number(b.dataset.rm), 1); paintStops(); };
+  v.querySelector("#vtype").onclick = (e) => {
+    const b = e.target.closest("[data-v]");
+    if (!b) return;
+    t.vehicleClass = b.dataset.v;
+    for (const c of v.querySelectorAll("#vtype [data-v]")) { c.classList.toggle("on", c === b); c.setAttribute("aria-pressed", String(c === b)); }
+  };
+  const fresh = v.querySelector("#fresh");
+  if (fresh) fresh.onclick = () => { cb.parentId = ""; cb.keepPhone = false; cb.trip = blankTrip(); route(); };
+  if (typeof paintFavChips === "function") paintFavChips(v.querySelector("#fav-chips"));
+  v.querySelector("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    read();
+    const btn = v.querySelector("button[type=submit]");
+    btn.disabled = true;
+    btn.textContent = "Finding companies…";
+    const r = await api("/api/concierge/search", { method: "POST", body: { ...tripBody(t), parentId: cb.parentId || undefined } });
+    btn.disabled = false;
+    btn.textContent = "Find companies and prices";
+    if (!r.data.ok) return showError("#err", r.data.error || "Could not search.");
+    cb.search = r.data;
+    cb.pick = {};
+    location.hash = "#/companies";
+  };
+};
+
+function searchBanner(s) {
+  const parts = [];
+  if (s.skipped) parts.push(`<p class="note">Companies that already declined or didn't reply are left off this list, so the guest is never double booked.</p>`);
+  if (s.none) return parts.join("");
+  if (s.widened && s.found >= 5) parts.push(`<p class="note">Fewer than five companies were within 5 miles, so we looked out to ${esc(s.radius)} miles.</p>`);
+  else if (s.widened) parts.push(`<p class="note">Only ${esc(s.found)} ${s.found === 1 ? "company" : "companies"} found within ${esc(s.radius)} miles of this pickup.</p>`);
+  if (s.stops) parts.push(`<p class="note">This trip has stops, so each company confirms the price when they accept.</p>`);
+  return parts.join("");
+}
+function companyCard(c, s) {
+  const pick = cb.pick[c.id] || {};
+  const veh = c.vehicles.find((x) => x.id === pick.vehicleId) || c.vehicles[0];
+  const logo = c.logo ? `<span class="cb-logo"><img src="${esc(c.logo)}" alt=""></span>` : `<span class="cb-logo" aria-hidden="true">${esc(c.initials)}</span>`;
+  const rate = c.acceptance == null ? "New to concierge rides" : `Accepts ${Math.round(c.acceptance * 100)}% of concierge requests`;
+  const price = veh.estimateCents == null ? `<div class="cb-sub">Price</div><div class="cb-price-note">Confirmed by the company when they accept</div>` : `<div class="cb-sub">Guest pays</div><div class="cb-price">${esc(veh.estimate)}</div><div class="cb-sub">Estimate · locks when the company accepts</div>`;
+  return `<article class="cb-card cb-co" data-co="${esc(c.id)}">
+    <div class="cb-co-head">${logo}<div><h3>${esc(c.name)}</h3><p class="cb-sub">${esc(c.miles.toFixed(1))} mi away · ${esc(rate)}</p></div></div>
+    <div class="cb-chips" role="group" aria-label="Vehicle">${c.vehicles.map((x) => `<button type="button" class="cb-chip${x.id === veh.id ? " on" : ""}" data-veh="${esc(x.id)}" aria-pressed="${x.id === veh.id}">${esc(x.name)}${x.estimateCents == null ? "" : " · " + esc(x.estimate)}</button>`).join("")}</div>
+    ${price}
+    <div class="cb-driver-slot" data-drivers="${esc(c.id)}"></div>
+    <button type="button" class="btn full" data-send="${esc(c.id)}">Send to this company</button>
+  </article>`;
+}
+SCREENS.companies = async function renderCompanies() {
+  const s = cb.search;
+  if (!s || !cb.trip) { location.hash = "#/new"; return; }
+  const t = s.trip;
+  const list = s.none
+    ? `<div class="cb-card"><h3>No Nudge company covers this pickup yet</h3><p class="cb-sub">We looked within ${esc(s.radius)} miles. Try another pickup, or book the guest another way for now.</p></div>`
+    : `<div class="cb-grid cos">${s.companies.map((c) => companyCard(c, s)).join("")}</div>${s.hidden ? `<p class="cb-sub">${esc(s.hidden)} more ${s.hidden === 1 ? "company" : "companies"} nearby not shown.</p>` : ""}`;
+  const v = view(`<section><h1>Choose a company</h1>
+    <div class="cb-card cb-trip"><div class="cb-kv">
+      <span>Guest</span><div>${esc(t.guestName)}</div>
+      <span>When</span><div>${esc(t.when)}</div>
+      <span>Pickup</span><div>${esc(t.pickup)}</div>${stopsLine(t.stops)}
+      <span>Drop-off</span><div>${esc(t.dropoff)}</div>
+      <span>Party</span><div>${partyLine(t)}</div>
+    </div></div>
+    ${searchBanner(s)}${list}
+    <p class="cb-sub">Distance is from each company's base. You never see where a driver is.</p>
+    <p class="err" id="err" role="alert"></p>
+    <a class="btn ghost full" href="#/new">Edit trip</a></section>`);
+  if (typeof paintDriverPickers === "function") paintDriverPickers(v, s);
+  v.onclick = async (e) => {
+    const chip = e.target.closest("[data-veh]");
+    if (chip) {
+      const card = chip.closest("[data-co]");
+      const id = card.dataset.co;
+      cb.pick[id] = { ...(cb.pick[id] || {}), vehicleId: chip.dataset.veh };
+      const c = s.companies.find((x) => x.id === id);
+      const keepDriver = card.querySelector("[data-driver-select]") ? card.querySelector("[data-driver-select]").value : "";
+      card.outerHTML = companyCard(c, s);
+      if (typeof paintDriverPickers === "function") paintDriverPickers(v, s, id, keepDriver);
+      return;
+    }
+    const send = e.target.closest("[data-send]");
+    if (!send) return;
+    const id = send.dataset.send;
+    const c = s.companies.find((x) => x.id === id);
+    const pick = cb.pick[id] || {};
+    const veh = c.vehicles.find((x) => x.id === pick.vehicleId) || c.vehicles[0];
+    const sel = v.querySelector(`[data-co="${id}"] [data-driver-select]`);
+    const driverId = sel && sel.value ? sel.value : undefined;
+    send.disabled = true;
+    send.textContent = "Sending…";
+    const r = await api("/api/concierge/requests", { method: "POST", body: { ...tripBody(cb.trip), companyId: id, vehicleId: veh.id, driverId, parentId: cb.parentId || undefined, keepPhone: !!cb.keepPhone } });
+    if (!r.data.ok) { send.disabled = false; send.textContent = "Send to this company"; return showError("#err", r.data.error || "Could not send."); }
+    cb.search = null;
+    cb.trip = null;
+    cb.parentId = "";
+    cb.keepPhone = false;
+    location.hash = "#/request/" + r.data.request.id;
+  };
+};
+
+function requestHead(q) {
+  const co = esc(q.companyName);
+  if (q.ride && q.ride.status === "completed") return `<h1>Ride completed</h1><p class="muted">${co} completed this ride.</p>`;
+  if (q.ride && q.ride.status === "cancelled") return `<h1>Ride cancelled</h1><p class="muted">${co} cancelled this ride. No commission is recorded.</p>`;
+  if (q.status === "sent") return `<h1>Sent to ${co}</h1><p class="muted">Waiting for the company to accept. The price is not locked until they do.</p>
+    <div class="cb-card cb-reply"><p class="cb-sub">Company reply window</p><p class="cb-clock"><span class="cb-countdown" id="left">${clock(q.secondsLeft)}</span> left</p></div>`;
+  if (q.status === "accepted") return `<h1>Accepted by ${co}</h1><p class="muted">The price is locked. ${q.ride && q.ride.driver ? "Driver assigned." : "The company will assign a driver."}</p>`;
+  if (q.status === "declined") return `<h1>${co} declined</h1><p class="muted">${q.reason ? esc(q.reason) + ". " : ""}Send the same trip to another company.</p>`;
+  if (q.status === "expired") return `<h1>No reply in time</h1><p class="muted">${co} didn't answer within the reply window, so the request was withdrawn. Send it to another company.</p>`;
+  if (q.status === "returned") return `<h1>Requested driver is busy</h1><p class="muted">${co} sent this back: ${q.reason ? esc(q.reason) : "the driver you asked for is busy"}. Send it again with any available driver, or to another company.</p>`;
+  if (q.status === "cancelled") return `<h1>Request cancelled</h1><p class="muted">You cancelled this before ${co} replied.</p>`;
+  return `<h1>${esc(q.label)}</h1>`;
+}
+function priceBox(q) {
+  if (q.status === "accepted" && q.locked) return `<div class="cb-total"><span>Guest pays</span><span>${esc(q.locked)} <span class="cb-pill ok">Price locked</span></span></div>`;
+  if (q.estimate) return `<div class="cb-total"><span>Guest pays</span><span>${esc(q.estimate)} <span class="cb-pill wait">${q.status === "sent" ? "Estimate · not locked yet" : "Estimate"}</span></span></div>`;
+  return `<div class="cb-total"><span>Price</span><span class="cb-sub">Confirmed by the company when they accept</span></div>`;
+}
+SCREENS.request = async function renderRequest(gen, id) {
+  view(`<section class="cb-wrap"><p class="muted">Loading…</p></section>`);
+  const r = await api("/api/concierge/requests/" + encodeURIComponent(id || ""));
+  if (gen !== cb.gen) return;
+  if (!r.data.ok) { view(`<section class="cb-wrap"><p class="err">${esc(r.data.error || "Could not load this request.")}</p><a class="btn full" href="#/today">Back to Today</a></section>`); return; }
+  const q = r.data.request;
+  const ride = q.ride;
+  const driver = q.status === "accepted" && ride && ride.driver ? `<span>Driver</span><div>${esc(ride.driver)}${ride.driverVehicle ? " · " + esc(ride.driverVehicle) : ""}${q.driverChanged ? ` <span class="cb-pill wait">Replaces the driver you asked for (busy)</span>` : ""}</div>` : "";
+  const actions = [];
+  if (q.canCancel) actions.push(`<button type="button" class="btn ghost full" id="cancel">Cancel this request</button>`);
+  if (q.canResend) actions.push(`<button type="button" class="btn full" id="resend">Send to another company</button>`);
+  actions.push(`<a class="btn ${q.canResend ? "ghost" : ""} full" href="#/new" id="another">Book another ride</a>`);
+  if (q.status === "accepted") actions.push(`<a class="btn ghost full" href="#/earnings">My earnings</a>`);
+  const v = view(`<section class="cb-wrap">${requestHead(q)}
+    <div class="cb-card"><div class="cb-kv">
+      <span>Company</span><div>${esc(q.companyName)}</div>
+      <span>Guest</span><div>${esc(q.guestName)}</div>
+      <span>When</span><div>${esc(q.when)}</div>
+      <span>Pickup</span><div>${esc(q.pickup)}</div>${stopsLine(q.stops)}
+      <span>Drop-off</span><div>${esc(q.dropoff)}</div>
+      <span>Party</span><div>${partyLine(q)}</div>
+      <span>Vehicle</span><div>${esc(q.vehicleName)}</div>${driver}
+      <span>Status</span><div>${esc(q.label)}</div>
+    </div>${priceBox(q)}</div>
+    <p class="err" id="err" role="alert"></p>
+    <div class="cb-grid">${actions.join("")}</div></section>`);
+  const another = v.querySelector("#another");
+  if (another) another.onclick = () => { cb.trip = null; cb.parentId = ""; cb.keepPhone = false; };
+  const cancel = v.querySelector("#cancel");
+  if (cancel) cancel.onclick = async () => {
+    cancel.disabled = true;
+    const c = await api("/api/concierge/requests/" + encodeURIComponent(q.id) + "/cancel", { method: "POST", body: {} });
+    if (!c.data.ok) { cancel.disabled = false; showError("#err", c.data.error || "Could not cancel."); }
+    route();
+  };
+  const resend = v.querySelector("#resend");
+  if (resend) resend.onclick = () => {
+    const t = r.data.trip;
+    cb.trip = { ...blankTrip(), ...t, guestPhone: "", stops: t.stops || [] };
+    cb.parentId = q.id;
+    cb.keepPhone = !!r.data.hasPhone;
+    location.hash = "#/new";
+  };
+  if (q.status === "sent") {
+    const ends = Date.now() + q.secondsLeft * 1000;
+    cb.timers.push(setInterval(() => {
+      const left = v.querySelector("#left");
+      if (left) left.textContent = clock((ends - Date.now()) / 1000);
+      if (Date.now() >= ends + 1500) route();
+    }, 1000));
+    cb.timers.push(setInterval(async () => {
+      const again = await api("/api/concierge/requests/" + encodeURIComponent(q.id), { quiet: true });
+      if (gen === cb.gen && again.data.ok && again.data.request.status !== "sent") route();
+    }, 10000));
+  } else if (q.status === "accepted" && !(ride && (ride.status === "completed" || ride.status === "cancelled"))) {
+    cb.timers.push(setInterval(() => { if (gen === cb.gen) route(); }, 60000));
+  }
+};
+
+function todayRow(q) {
+  const tone = q.status === "sent" || q.status === "returned" ? "wait" : q.status === "accepted" ? "ok" : "bad";
+  const price = q.locked || q.estimate || "";
+  return `<a class="cb-card cb-item" href="#/request/${esc(q.id)}">
+    <div class="cb-item-when">${esc(q.when)}</div>
+    <div class="cb-item-main"><b>${esc(q.guestName)}</b> · ${esc(q.pickup)} → ${esc(q.dropoff)}<div class="cb-sub">${esc(q.companyName)}${q.ride && q.ride.driver ? " · " + esc(q.ride.driver) : ""}${q.reason ? " · " + esc(q.reason) : ""}</div></div>
+    <div class="cb-item-end"><span class="cb-pill ${tone}">${esc(q.label)}</span>${price ? `<div class="cb-item-price">${esc(price)}</div>` : ""}</div>
+  </a>`;
+}
+async function paintTodayList(gen) {
+  const box = document.querySelector("#list");
+  const r = await api("/api/concierge/requests");
+  if (gen !== cb.gen || !box) return;
+  if (!r.data.ok) { box.textContent = r.data.error || "Could not load your rides."; return; }
+  const all = r.data.requests || [];
+  const done = (q) => (q.ride && (q.ride.status === "completed" || q.ride.status === "cancelled")) || q.status === "cancelled" || q.status === "withdrawn";
+  const groups = [
+    ["Waiting for a reply", all.filter((q) => q.status === "sent")],
+    ["Send to another company", all.filter((q) => ["declined", "expired", "returned"].includes(q.status))],
+    ["Confirmed", all.filter((q) => q.status === "accepted" && !done(q))],
+    ["Done", all.filter(done)],
+  ].filter(([, list]) => list.length);
+  box.classList.remove("muted");
+  box.innerHTML = groups.length ? groups.map(([title, list]) => `<h2>${esc(title)} (${list.length})</h2>${list.map(todayRow).join("")}`).join("") : `<p class="cb-list-empty">No rides yet. Book one with New ride.</p>`;
+  cb.timers.push(setInterval(async () => {
+    if (gen !== cb.gen) return;
+    const again = await api("/api/concierge/requests", { quiet: true });
+    if (gen === cb.gen && again.data.ok && JSON.stringify(again.data.requests.map((q) => q.id + q.status + q.label)) !== JSON.stringify(all.map((q) => q.id + q.status + q.label))) route();
+  }, 30000));
+}
+
 document.querySelector("#tabs").onclick = (e) => {
   const b = e.target.closest("[data-go]");
   if (b) location.hash = b.dataset.go;

@@ -698,3 +698,10 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .addr-sugg button { display: block; width: 100%; text-align: left; padding: 12px; min-height: 44px; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; font-size: 16px; color: var(--text); }
 .addr-sugg button:first-child { border-top: 0; }
 .addr-sugg button:active, .addr-sugg button:focus { background: #242424; outline: none; }
+/* Concierge booking (owner side): More card and Rides inbox. */
+.cbx h2 { margin-top: 0; }
+.badge.cbx-tag { color: #e3b04b; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.cbx-item.done { opacity: 0.8; }
+.cbx-price { font-size: 26px; font-weight: 700; color: var(--teal-2); margin: 8px 0 0; }
+.cbx-left { margin: 8px 0; font-variant-numeric: tabular-nums; }
+.cbx-state { font-weight: 600; }
