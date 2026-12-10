@@ -175,6 +175,14 @@ test("delete selected rides: declined + cancelled, owner only, company scoped, f
     const trialAfter = (await call(worker, "/api/trial", { session: A.session })).data;
     assert.deepEqual(trialAfter.trial?.ridesUsed ?? null, trialBefore.trial?.ridesUsed ?? null);
 
+    // Cancelled rides are labeled "Cancelled" on the list (they used to show "Not started"), so owners can spot them.
+    const labelCancelled = await newRide(worker, A.session, clientA, 12);
+    await cancelRide(worker, A.session, labelCancelled);
+    const labelRow = (await call(worker, "/api/rides", { session: A.session })).data.rides.find((r) => r.id === labelCancelled);
+    assert.equal(labelRow.status, "cancelled");
+    assert.equal(labelRow.schedule.now, "Cancelled");
+    assert.equal((await del(worker, A.session, [labelCancelled])).data.deleted, 1);
+
     // Deleting again: already gone -> not found, nothing deleted.
     const again = await del(worker, A.session, [cancelled]);
     assert.equal(again.data.deleted, 0);

@@ -1078,7 +1078,8 @@ function rideSchedule(ride) {
   const arrivedAt = ride.arrivedAt == null ? null : ride.arrivedAt;
   return {
     progress,
-    now: ride.status === "requested" ? "Requested" : ride.status === "declined" ? "Declined" : STEP_NOW[progress],
+    // Cancelled rides used to show "Not started" here, which hid that they were cancelled (Dec 9, 2026).
+    now: ride.status === "requested" ? "Requested" : ride.status === "declined" ? "Declined" : ride.status === "cancelled" ? "Cancelled" : STEP_NOW[progress],
     nextStep: ride.status === "scheduled" ? next : null,
     nextLabel: next && ride.status === "scheduled" ? STEP_BUTTON[next] : null,
     undoStep: ride.status === "cancelled" || ride.status === "requested" || ride.status === "declined" ? null : previous,
