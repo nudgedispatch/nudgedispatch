@@ -101,9 +101,13 @@ try {
       const bar = await page.evaluate(() => {
         const bs = [...document.querySelectorAll('#moretabs [role="tab"]:not([hidden])')];
         const tops = new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top)));
-        return { rows: tops.size, clipped: bs.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent), minH: Math.min(...bs.map((b) => b.getBoundingClientRect().height)) };
+        const barEl = document.querySelector("#moretabs");
+        const bar = { client: barEl.clientWidth, scroll: barEl.scrollWidth };
+        return { bar, rows: tops.size, clipped: bs.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent), minH: Math.min(...bs.map((b) => b.getBoundingClientRect().height)) };
       });
-      assert.equal(bar.rows, 1, `${width}px tab bar is one row`);
+      const wantRows = kind === "adminowner" && width < 600 ? 2 : 1;
+      assert.equal(bar.rows, wantRows, `${kind} ${width}px tab bar rows`);
+      assert.ok(bar.bar.scroll <= bar.bar.client + 1, `${kind} ${width}px tab bar scrolls sideways`);
       if (bar.clipped.length) await page.screenshot({ path: join(out, `${kind}-w${width}-tabbar-clipped.png`) });
       assert.deepEqual(bar.clipped, [], `${kind} ${width}px tab labels clipped`);
       assert.ok(bar.minH >= 44, `${width}px tap targets >= 44px`);
