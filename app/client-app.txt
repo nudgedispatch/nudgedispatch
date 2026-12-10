@@ -2880,7 +2880,13 @@ function moreRefreshAdminTab() {
   if (!panel || !btn) return;
   const has = [...panel.children].some((el) => el.id !== "more-admin-slot" || el.children.length || el.textContent.trim());
   btn.hidden = !has;
+  moreSyncTabCount();
   if (!has && panel.classList.contains("on")) moreSelectTab(moreVisibleTabs()[0] || "business", { store: false });
+}
+
+function moreSyncTabCount() {
+  const bar = view.querySelector("#moretabs");
+  if (bar) bar.classList.toggle("moretabs-6", moreVisibleTabs().length >= 6);
 }
 
 function moreSelectTab(tab, { store = true, focus = false } = {}) {
@@ -2994,6 +3000,7 @@ function setupMoreTabs() {
     pick(tabs[j].dataset.moreTab, true);
   };
   moreRefreshAdminTab();
+  moreSyncTabCount();
   if (typeof MutationObserver === "function") {
     const mo = new MutationObserver(() => { if (!bar.isConnected) { mo.disconnect(); return; } moreRefreshAdminTab(); });
     mo.observe(panels.admin, { childList: true, subtree: true });

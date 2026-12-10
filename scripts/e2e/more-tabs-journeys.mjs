@@ -95,7 +95,7 @@ try {
       const errs = watch(page);
       await open(page, "#/settings");
       const tabs = await tabsShown(page);
-      assert.deepEqual(tabs, ["Business", kind === "fleet" ? "Drivers" : "Trips", "Billing", "Concierge", "Account"], `${kind} ${width}px tabs`);
+      assert.deepEqual(tabs, ["Business", kind === "solo" ? "Trips" : "Drivers", "Billing", "Concierge", "Account", ...(kind === "adminowner" ? ["Admin"] : [])], `${kind} ${width}px tabs`);
       assert.equal(await activeTab(page), "business", "default tab is Business");
       // Tab bar on one row, every label fully visible.
       const bar = await page.evaluate(() => {
@@ -104,7 +104,8 @@ try {
         return { rows: tops.size, clipped: bs.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent), minH: Math.min(...bs.map((b) => b.getBoundingClientRect().height)) };
       });
       assert.equal(bar.rows, 1, `${width}px tab bar is one row`);
-      assert.deepEqual(bar.clipped, [], `${width}px tab labels clipped`);
+      if (bar.clipped.length) await page.screenshot({ path: join(out, `${kind}-w${width}-tabbar-clipped.png`) });
+      assert.deepEqual(bar.clipped, [], `${kind} ${width}px tab labels clipped`);
       assert.ok(bar.minH >= 44, `${width}px tap targets >= 44px`);
 
       const expect = {
@@ -158,7 +159,7 @@ try {
       await page.keyboard.press("ArrowRight");
       assert.equal(await activeTab(page), "drivers", "ArrowRight");
       await page.keyboard.press("End");
-      assert.equal(await activeTab(page), "account", "End");
+      assert.equal(await activeTab(page), kind === "adminowner" ? "admin" : "account", "End goes to the last tab");
 
       // DEV-86 (PR #80): the concierge "Admin" card sits in the Admin tab, which only shows for a concierge admin.
       if (kind === "adminowner") {
