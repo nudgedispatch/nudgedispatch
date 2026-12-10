@@ -8,11 +8,16 @@
 //     optionally only from/to a pickup area (e.g. "Alpharetta"). One-way and round-trip price per vehicle.
 //     Flat fares need no distance lookup.
 //   * distance fares: base + per mile x road miles, at least the trip minimum, x round-trip factor.
+//   * optional per-minute rate on distance fares (Dec 9, 2026): base + per mile x miles + per minute x drive minutes.
+//     Unset (the default, and every sheet saved before then) leaves every quote exactly as it was.
 //   * extras: fees (flat $ or % of fare), optional gratuity %, rounding of the fare to $1/$5/$10.
+//     A fee can apply to every trip, flat-fare trips only, any trip to or from an airport, or only trips whose
+//     airport terminal matches words the owner picks (e.g. "international").
 // All money is integer cents.
 
 export const TRIP_TYPES = ["one-way", "round-trip", "hourly"];
 export const TRIP_LABELS = { "one-way": "One way", "round-trip": "Round trip", hourly: "Hourly" };
+const FEE_APPLIES = ["all", "flat", "airport", "terminal"];
 export const LIMITS = { vehicles: 15, flatFares: 20, fees: 5, keywords: 10 };
 const MAX_CENTS = 10000000; // $100,000 sanity cap
 
@@ -81,25 +86,27 @@ export function validateRateSheet(input) {
     const seats = numberIn(v.seats, 1, 56, null);
     if (Number.isNaN(seats) || (seats !== null && !Number.isInteger(seats))) return { error: `${name}: seats must be a whole number from 1 to 56.` };
     const money = {};
-    for (const key of ["base", "perMile", "minimum", "hourlyRate", "blockPrice"]) {
+    for (const key of ["base", "perMile", "perMinute", "minimum", "hourlyRate", "blockPrice"]) {
       const c = dollarsToCents(v[key]);
       if (Number.isNaN(c)) return { error: `${name}: enter amounts in dollars, such as 65 or 3.25.` };
       money[key] = c;
     }
     if (money.perMile !== null && money.perMile > 5000) return { error: `${name}: the per-mile rate looks too high.` };
+    if (money.perMinute !== null && money.perMinute > 5000) return { error: `${name}: the per-minute rate looks too high.` };
     const minHours = numberIn(v.minHours, 0, 24, null);
     if (Number.isNaN(minHours) || (minHours !== null && Math.round(minHours * 2) !== minHours * 2)) return { error: `${name}: minimum hours must be in half hours, from 0 to 24.` };
     const blockMinutes = numberIn(v.blockMinutes, 0, 60, null);
     if (Number.isNaN(blockMinutes) || (blockMinutes !== null && ![0, 15, 30, 60].includes(blockMinutes))) return { error: `${name}: after-minimum billing must be every 15, 30, or 60 minutes.` };
     if ((blockMinutes && money.blockPrice === null) || (!blockMinutes && money.blockPrice)) return { error: `${name}: set both the after-minimum block and its price, or neither.` };
     if (money.blockPrice !== null && money.hourlyRate === null) return { error: `${name}: set an hourly rate before after-minimum billing.` };
-    const distance = money.base !== null || money.perMile !== null;
+    const distance = money.base !== null || money.perMile !== null || money.perMinute !== null;
     vehicles.push({
       id: slugId(name, usedIds),
       name,
       seats,
       base: money.base,
       perMile: money.perMile,
+      perMinute: money.perMinute,
       minimum: money.minimum,
       hourlyRate: money.hourlyRate,
       minHours: money.hourlyRate !== null ? (minHours || 0) : null,
@@ -173,15 +180,19 @@ export function validateRateSheet(input) {
     const label = cleanText(fee && fee.label, 40);
     if (!label) return { error: `Fee ${i + 1}: enter a name, such as Airport fee.` };
     const kind = fee.kind === "percent" ? "percent" : "flat";
-    const appliesTo = fee.appliesTo === "flat" ? "flat" : "all";
+    const appliesTo = FEE_APPLIES.includes(fee.appliesTo) ? fee.appliesTo : "all";
+    // Terminal fees fire only when the trip's terminal (or address) contains one of these words, e.g. "international".
+    const terminals = appliesTo === "terminal" ? keywordList(fee.terminals, "") : [];
+    if (appliesTo === "terminal" && !terminals.length) return { error: `${label}: enter the terminal words that trigger this fee, such as international.` };
+    const where = appliesTo === "terminal" ? { terminals } : {};
     if (kind === "percent") {
       const pct = numberIn(fee.amount, 0, 50, NaN);
       if (Number.isNaN(pct)) return { error: `${label}: enter a percent from 0 to 50.` };
-      fees.push({ label, kind, appliesTo, percent: Math.round(pct * 100) / 100 });
+      fees.push({ label, kind, appliesTo, ...where, percent: Math.round(pct * 100) / 100 });
     } else {
       const c = dollarsToCents(fee.amount);
       if (c === null || Number.isNaN(c) || c > 100000) return { error: `${label}: enter an amount in dollars up to 1000.` };
-      fees.push({ label, kind, appliesTo, cents: c });
+      fees.push({ label, kind, appliesTo, ...where, cents: c });
     }
   }
 
@@ -215,7 +226,7 @@ export function validateRateSheet(input) {
 export function sheetForEditor(sheet) {
   const d = (c) => (c === null || c === undefined ? "" : (c / 100).toFixed(2).replace(/\.00$/, ""));
   const vehicles = (sheet.vehicles || []).map((v) => ({
-    id: v.id, name: v.name, seats: v.seats ?? "", base: d(v.base), perMile: d(v.perMile), minimum: d(v.minimum),
+    id: v.id, name: v.name, seats: v.seats ?? "", base: d(v.base), perMile: d(v.perMile), perMinute: d(v.perMinute), minimum: d(v.minimum),
     hourlyRate: d(v.hourlyRate), minHours: v.minHours ?? "", blockMinutes: v.blockMinutes || "", blockPrice: d(v.blockPrice),
   }));
   const nameOf = new Map((sheet.vehicles || []).map((v) => [v.id, v.name]));
@@ -225,7 +236,7 @@ export function sheetForEditor(sheet) {
       place: f.place, placeKeywords: (f.placeKeywords || []).join(", "), area: f.area || "", areaKeywords: (f.areaKeywords || []).join(", "),
       prices: Object.fromEntries(Object.entries(f.prices || {}).filter(([id]) => nameOf.has(id)).map(([id, p]) => [nameOf.get(id), { oneWay: d(p.oneWay), roundTrip: d(p.roundTrip) }])),
     })),
-    fees: (sheet.fees || []).map((f) => ({ label: f.label, kind: f.kind, appliesTo: f.appliesTo || "all", amount: f.kind === "percent" ? String(f.percent) : d(f.cents) })),
+    fees: (sheet.fees || []).map((f) => ({ label: f.label, kind: f.kind, appliesTo: f.appliesTo || "all", terminals: (f.terminals || []).join(", "), amount: f.kind === "percent" ? String(f.percent) : d(f.cents) })),
     gratuityPercent: sheet.gratuityPercent || 0,
     roundTripFactor: sheet.roundTripFactor || 2,
     roundTo: sheet.roundTo || 1,
@@ -286,6 +297,26 @@ const fmt = (c) => "$" + (c / 100).toFixed(2).replace(/\.00$/, "").replace(/\B(?
 function hoursText(h) {
   const w = Math.floor(h), m = Math.round((h - w) * 60);
   return w + (m ? ":" + String(m).padStart(2, "0") : "") + " h";
+}
+
+// Airport trips (Dec 9, 2026). A trip touches an airport when the booking page's airport choice says so, or when the
+// pickup or drop-off text contains the word "airport". A terminal fee also needs one of its words in the chosen
+// terminal's name or id, or in the address text after the word "airport" ("ATL Airport - International Terminal").
+export function touchesAirport(req) {
+  if (req && req.airport && (req.airport.side === "pickup" || req.airport.side === "dropoff")) return true;
+  return /\bairport\b/.test(norm(`${(req && req.pickup) || ""} ${(req && req.dropoff) || ""}`));
+}
+export function touchesTerminal(req, words) {
+  if (!touchesAirport(req)) return false;
+  const a = (req && req.airport) || {};
+  // Typed addresses only count the part after the word "airport" ("ATL Airport - International Terminal"), so an airport
+  // whose own name says International ("Atlanta International Airport") doesn't trigger an international-terminal fee.
+  const afterAirport = (text) => {
+    const t = norm(text);
+    const at = t.lastIndexOf("airport");
+    return at < 0 ? "" : t.slice(at + "airport".length);
+  };
+  return matchLen(`${a.spotLabel || ""} ${a.spot || ""} ${afterAirport((req && req.pickup) || "")} ${afterAirport((req && req.dropoff) || "")}`, words) > 0;
 }
 
 // Does this trip need a road-distance lookup? (Only one-way/round-trip, no flat fare, vehicle priced by distance.)
@@ -351,11 +382,16 @@ export function computeQuote(sheet, req, route) {
       if (!route || !(route.miles > 0)) return { available: false, reason: "no-distance", message: "We couldn't estimate this trip. Send the request and the operator will confirm the price." };
       if (route.miles > (sheet.maxMiles || 100)) return { available: false, reason: "too-far", message: "This trip is longer than we estimate online. Send the request and the operator will quote it." };
       const miles = Math.round(route.miles * 10) / 10;
-      const oneWay = Math.max((v.base || 0) + Math.round((v.perMile || 0) * miles), v.minimum || 0);
+      // Per-minute rate (optional). No drive time from the route lookup means no honest price, so no estimate.
+      const perMinute = v.perMinute || 0;
+      const driveMinutes = route.minutes != null && route.minutes >= 0 ? Math.round(route.minutes) : null;
+      if (perMinute && driveMinutes === null) return { available: false, reason: "no-distance", message: "We couldn't estimate this trip. Send the request and the operator will confirm the price." };
+      const timeCents = perMinute ? Math.round(perMinute * driveMinutes) : 0;
+      const oneWay = Math.max((v.base || 0) + Math.round((v.perMile || 0) * miles) + timeCents, v.minimum || 0);
       oneWayCents = oneWay;
       fareCents = legs ? Math.round(oneWay * sheet.roundTripFactor) : oneWay;
-      fareLine = `${v.name}, ${miles} mi` + (v.base ? ` (${fmt(v.base)} + ${fmt(v.perMile || 0)}/mi)` : ` at ${fmt(v.perMile || 0)}/mi`) + (legs ? `, round trip x${sheet.roundTripFactor}` : "");
-      if (v.minimum && (v.base || 0) + Math.round((v.perMile || 0) * miles) < v.minimum) notes.push(`${fmt(v.minimum)} trip minimum.`);
+      fareLine = `${v.name}, ${miles} mi` + (v.base ? ` (${fmt(v.base)} + ${fmt(v.perMile || 0)}/mi)` : ` at ${fmt(v.perMile || 0)}/mi`) + (perMinute ? ` + ${driveMinutes} min at ${fmt(perMinute)}/min` : "") + (legs ? `, round trip x${sheet.roundTripFactor}` : "");
+      if (v.minimum && (v.base || 0) + Math.round((v.perMile || 0) * miles) + timeCents < v.minimum) notes.push(`${fmt(v.minimum)} trip minimum.`);
       basis = "distance";
       label = legs ? "Round trip by road distance" : "One way by road distance";
       extra = { miles, minutes: route.minutes != null ? Math.round(route.minutes) : null };
@@ -368,6 +404,8 @@ export function computeQuote(sheet, req, route) {
   for (const fee of sheet.fees || []) {
     const c = fee.kind === "percent" ? Math.round((fareCents * fee.percent) / 100) : fee.cents;
     if (!c || (fee.appliesTo === "flat" && basis !== "flat")) continue;
+    if (fee.appliesTo === "airport" && !touchesAirport(req)) continue;
+    if (fee.appliesTo === "terminal" && !touchesTerminal(req, fee.terminals)) continue;
     lines.push({ label: fee.kind === "percent" ? `${fee.label} (${fee.percent}%)` : fee.label, cents: c });
     total += c;
   }

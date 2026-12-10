@@ -1878,6 +1878,17 @@ async function loadBookingSettings(env, companyId) {
   return { airports, capacities, flightRules: flightRules(row ? parse(row.flight_rules_json, {}) : {}), updatedAt: row ? row.updated_at : null };
 }
 __name(loadBookingSettings, "loadBookingSettings");
+// Booking page analytics id (migration 0027). { ok: false } until the column exists; the page then simply has no tag.
+async function loadAnalyticsId(env, companyId) {
+  try {
+    const row = await env.DB.prepare("SELECT analytics_id FROM booking_settings WHERE company_id = ?").bind(companyId).first();
+    return { ok: true, id: row ? storedAnalyticsId(row.analytics_id) : "" };
+  } catch (error) {
+    if (!/analytics_id/.test(String(error && error.message))) throw error;
+    return { ok: false, id: "" };
+  }
+}
+__name(loadAnalyticsId, "loadAnalyticsId");
 async function fleetClassSet(env, companyId) {
   const rows = await env.DB.prepare("SELECT vehicle, deleted_at FROM drivers WHERE company_id = ? AND deleted_at IS NULL").bind(companyId).all();
   return fleetClasses(rows.results || []);
@@ -2065,6 +2076,7 @@ async function postPublicBook(request, env, slug) {
   if (!dropoff) return fail(400, "Enter the drop-off address.");
   if (!Number.isInteger(passengers) || passengers < 1 || passengers > 14) return fail(400, "Enter passengers from 1 to 14.");
   const trip = readTrip({ ...body, pickup, dropoff, vehicle: vehicleRow ? vehicleRow.id : "" }, sheet);
+  trip.airport = placed.airport || null;
   if (tripTypeIn === "hourly" && trip.hours === null) return fail(400, "Choose how many hours.");
   const ret = readReturnWhen(trip.tripType, date, body);
   if (ret.error) return fail(400, ret.error);
@@ -2548,7 +2560,7 @@ __name(getNearestDrivers, "getNearestDrivers");
 const DISTANCE_OFF_MESSAGE = "Send the request and the operator will confirm the price.";
 async function quoteTrip(env, request, companyId, sheet, trip, bookingPage = false) {
   if (!sheet || !trip.vehicle) return null;
-  const req = { tripType: trip.tripType || "one-way", vehicle: trip.vehicle, pickup: trip.pickup, dropoff: trip.dropoff, hours: trip.hours, passengers: trip.passengers };
+  const req = { tripType: trip.tripType || "one-way", vehicle: trip.vehicle, pickup: trip.pickup, dropoff: trip.dropoff, hours: trip.hours, passengers: trip.passengers, airport: trip.airport || null };
   const wantsDistance = needsDistance(sheet, req);
   if (bookingPage && wantsDistance && !distancePricingOn(sheet)) {
     return { available: false, reason: "distance-off", message: DISTANCE_OFF_MESSAGE };
@@ -2601,6 +2613,7 @@ async function postPublicQuote(request, env, slug) {
   const placed = applyAirportChoice(body, settings, vehicleRow ? vehicleRow.name : "");
   if (placed.error) return json({ ok: true, quote: null });
   const trip = readTrip({ ...body, pickup: placed.pickup, dropoff: placed.dropoff, vehicle: vehicleRow ? vehicleRow.id : "" }, saved.sheet);
+  trip.airport = placed.airport || null;
   const q = await quoteTrip(env, request, company.id, saved.sheet, trip, true);
   return json({ ok: true, quote: quoteView(q, publicCompanyName(company)), pickup: placed.pickup, dropoff: placed.dropoff });
 }
@@ -2611,8 +2624,9 @@ async function getBookingSettings(request, env) {
   const denied = ownerOnly(user);
   if (denied) return denied;
   const s = await loadBookingSettings(env, user.companyId);
+  const analytics = await loadAnalyticsId(env, user.companyId);
   const classes = await fleetClassSet(env, user.companyId);
-  return json({ ok: true, settings: { airports: s.airports, capacities: s.capacities, flightRules: s.flightRules }, fleetClasses: [...classes], flightTracking: flightProvider(env).ready, presets: ["ATL"] });
+  return json({ ok: true, settings: { airports: s.airports, capacities: s.capacities, flightRules: s.flightRules, analyticsId: analytics.id, analyticsReady: analytics.ok }, fleetClasses: [...classes], flightTracking: flightProvider(env).ready, presets: ["ATL"] });
 }
 __name(getBookingSettings, "getBookingSettings");
 async function putBookingSettings(request, env) {
@@ -2643,12 +2657,22 @@ async function putBookingSettings(request, env) {
     if (body.flightRules && body.flightRules.earlyMinutes !== void 0 && !(early >= 15 && early <= 30)) return fail(400, "Early-arrival alerts must be from 15 to 30 minutes.");
     rules = flightRules(body.flightRules);
   }
+  let analyticsId = null;
+  if (body.analyticsId !== void 0) {
+    const read = readAnalyticsId(body.analyticsId);
+    if (read.error) return fail(400, read.error);
+    const probe = await loadAnalyticsId(env, user.companyId);
+    if (!probe.ok && read.id) return fail(409, NEEDS_DB_UPDATE);
+    if (probe.ok) analyticsId = read.id;
+  }
   const now = Date.now();
   await env.DB.prepare(
     `INSERT INTO booking_settings (company_id, airports_json, capacities_json, flight_rules_json, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(company_id) DO UPDATE SET airports_json = excluded.airports_json, capacities_json = excluded.capacities_json, flight_rules_json = excluded.flight_rules_json, updated_at = excluded.updated_at`
   ).bind(user.companyId, JSON.stringify(airports), JSON.stringify(capacities), JSON.stringify(rules), now).run();
-  return json({ ok: true, settings: { airports, capacities, flightRules: rules } });
+  if (analyticsId !== null) await env.DB.prepare("UPDATE booking_settings SET analytics_id = ? WHERE company_id = ?").bind(analyticsId, user.companyId).run();
+  const savedAnalytics = await loadAnalyticsId(env, user.companyId);
+  return json({ ok: true, settings: { airports, capacities, flightRules: rules, analyticsId: savedAnalytics.id, analyticsReady: savedAnalytics.ok } });
 }
 __name(putBookingSettings, "putBookingSettings");
 // ---- Assisted booking add-on ($10/month, optional, ships off) ----
@@ -7117,6 +7141,7 @@ import bookQrJs from "./client-book-qr.txt";
 import bookQrSwJs from "./client-book-qr-sw.txt";
 import bookQrCss from "./book-qr.css";
 import { bookingUrlFor, qrSvg, qrPng, qrManifest, qrPageHtml, qrUnavailableHtml } from "./booking-qr.js";
+import { readAnalyticsId, storedAnalyticsId, allowAnalyticsCsp, withAnalyticsHtml, analyticsLoaderJs } from "./analytics-tag.js";
 import { validateRateSheet, sheetForEditor, publicSheetInfo, computeQuote, needsDistance, formatCents, TRIP_TYPES, TRIP_LABELS } from "./quote-engine.js";
 import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
@@ -7190,10 +7215,12 @@ var BOOK_JS_SRC = "/book.js?v=" + assetTag(bookJs);
 // Booking pages that paint their filled buttons and lines in canvas (Samsung Internet dark sites turns CSS gold brown).
 // Opt-in per tenant slug; every other tenant's page is byte-for-byte what it was (no meta, so the painter is inert).
 const CANVAS_FILL_SLUGS = new Set(["tgs"]);
-function bookPageHtml(companyName, themeColor, chatOrigin, colorScheme, slug) {
+function bookPageHtml(companyName, themeColor, chatOrigin, colorScheme, slug, analyticsId = "") {
   const html = applyBookingPageHtml(bookHtml, { jsSrc: BOOK_JS_SRC, companyName, themeColor, colorScheme, canvasFills: CANVAS_FILL_SLUGS.has(slug) });
   // Only a page whose company has assisted booking on (and paid) may talk to the chat Worker, and only to that one origin.
-  return chatOrigin ? html.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : html;
+  const withChat = chatOrigin ? html.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : html;
+  // Only a company that saved an analytics id gets Google's hosts in its booking page policy (applied after the chat origin above).
+  return withAnalyticsHtml(withChat, analyticsId);
 }
 __name(bookPageHtml, "bookPageHtml");
 function bookServiceWorker() {
@@ -7300,7 +7327,15 @@ async function serveBookingAsset(request, env, slug, rest, url) {
     const companyName = company ? publicCompanyName(company) : "";
     const brand = await renderedBrand(env, company);
     const chatOrigin = company && assistedActive(company) ? assistedChatOrigin(env) : "";
-    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin, brandColorScheme(brand), slug), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0) });
+    const analyticsId = company ? (await loadAnalyticsId(env, company.id)).id : "";
+    const pageCsp = chatOrigin ? CSP.replace("connect-src 'self';", "connect-src 'self' " + chatOrigin + ";") : void 0;
+    return new Response(bookPageHtml(companyName, brand ? brandChrome(brand).header : company && company.theme_color, chatOrigin, brandColorScheme(brand), slug, analyticsId), { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", null, analyticsId ? allowAnalyticsCsp(pageCsp || CSP) : pageCsp) });
+  }
+  if (rest === "/analytics.js") {
+    const company = await publicBookingCompany(env, slug);
+    const analyticsId = company ? (await loadAnalyticsId(env, company.id)).id : "";
+    if (!analyticsId) return new Response("Not found", { status: 404, headers: securityHeaders("text/plain; charset=utf-8", "no-store") });
+    return new Response(analyticsLoaderJs(analyticsId), { status: 200, headers: securityHeaders("text/javascript; charset=utf-8", "no-store") });
   }
   if (rest === "/theme.css") {
     const company = await publicBookingCompany(env, slug);
