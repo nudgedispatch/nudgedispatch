@@ -137,7 +137,9 @@ test("owner booking alerts + private calendar feed", { timeout: 240000 }, async 
     assert.equal(payload.kind, "request");
     assert.equal(payload.title, "New booking request");
     assert.match(payload.body, /^Pickup .* 3:30 PM · Alpharetta, GA$/);
-    assert.doesNotMatch(JSON.stringify(payload), /Pat|555|Main St/);
+    // Random ride ids can contain "555", so look for the phone number and name, not the bare digits.
+    const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+    assert.doesNotMatch(JSON.stringify(payload).replace(UUID, ""), /Pat|555|Main St/);
 
     // ---- Calendar feed ----
     assert.equal((await call(worker, "/api/calendar-feed")).status, 401);
@@ -177,11 +179,12 @@ test("owner booking alerts + private calendar feed", { timeout: 240000 }, async 
     assert.match(res.headers.get("cache-control"), /no-store|private/);
     assert.match(res.headers.get("x-robots-tag") || "", /noindex/);
     const ics = (await res.text()).replace(/\r\n /g, "");
+    const icsNoIds = ics.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "");
     assert.match(ics, /Avery C\./);
     assert.match(ics, /123 Main St/);
     assert.ok(!ics.includes("Cancelled Place"), "cancelled rides are left out");
     assert.ok(!ics.includes("Way Old Street"), "old rides are left out");
-    for (const secret of ["555", "avery.secret", "9999", "Cole", "$40", "4000"]) assert.ok(!ics.includes(secret), secret + " must not be in the feed");
+    for (const secret of ["555", "avery.secret", "9999", "Cole", "$40", "4000"]) assert.ok(!icsNoIds.includes(secret), secret + " must not be in the feed");
     assert.ok(!ics.includes("Pat Rider") && !ics.includes("Alpharetta"), "unapproved requests are left out");
     assert.equal((await feedGet(worker, token, "HEAD")).status, 200);
     assert.equal((await worker.fetch(`http://127.0.0.1/cal/${token}.ics`, { method: "POST" })).status, 405);
