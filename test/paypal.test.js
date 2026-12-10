@@ -104,6 +104,11 @@ test("draft invoice: Nudge number, one Car service line, tips on, no tax, rider 
   assert.equal(draft.items[0].unit_amount.value, "125.50");
   assert.equal(draft.items[0].tax, undefined);
   assert.equal(draft.configuration.allow_tip, true);
+  // A ride tip already in the amount turns the PayPal tip box off so the rider is not asked twice. Add-ons do not.
+  const tipped = buildPayPalInvoice({ number: "TGS-1002", amountCents: 14050, billEmail: "avery@example.test", trip: { fareCents: 12500, tipCents: 1550 } });
+  assert.equal(tipped.configuration.allow_tip, false);
+  assert.equal(tipped.items[0].unit_amount.value, "140.50");
+  assert.equal(buildPayPalInvoice({ number: "TGS-1003", amountCents: 14500, billEmail: "avery@example.test", trip: { fareCents: 12500, tipCents: 0, addons: [{ label: "Wait", qty: 1, unitCents: 2000 }] } }).configuration.allow_tip, true);
   assert.equal(draft.primary_recipients[0].billing_info.email_address, "avery@example.test");
   assert.throws(() => buildPayPalInvoice({ number: "X", amountCents: 100, billEmail: "" }), /rider's email/);
   assert.throws(() => buildPayPalInvoice({ number: "X", amountCents: 0, billEmail: "a@b.co" }), /no amount/);

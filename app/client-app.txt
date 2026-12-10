@@ -1874,7 +1874,7 @@ function payPalInvoiceHtml(invoice) {
   const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   return `<div class="card noprint" id="pp-invoice">
       <button class="btn full" id="pp-send" type="button"${paid ? " disabled" : ""}>Send PayPal invoice</button>
-      <p class="sub">${paid ? "This ride is already marked paid." : `PayPal emails the invoice to ${hasEmail ? esc(email) : "the rider's email on this client (needed)"}. The rider can pay by card or PayPal and add a tip. It's marked paid here when PayPal says it's fully paid.`}${pp.mock ? " Preview: simulated, nothing reaches PayPal." : ""}${pp.status === "DRAFT" ? " A PayPal draft exists; tapping again sends that same invoice." : ""}</p>
+      <p class="sub">${paid ? "This ride is already marked paid." : `PayPal emails the invoice to ${hasEmail ? esc(email) : "the rider's email on this client (needed)"}. The rider can pay by card or PayPal${invoice.trip && invoice.trip.tipCents ? ". The tip is already in the total, so the PayPal tip box is off" : " and add a tip"}. It's marked paid here when PayPal says it's fully paid.`}${pp.mock ? " Preview: simulated, nothing reaches PayPal." : ""}${pp.status === "DRAFT" ? " A PayPal draft exists; tapping again sends that same invoice." : ""}</p>
       <p class="err" id="pp-send-msg"></p></div>`;
 }
 
