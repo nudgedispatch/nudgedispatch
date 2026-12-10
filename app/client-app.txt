@@ -773,7 +773,7 @@ function rideCardHtml(ride, pending, roster) {
   const owner = !(state.me && state.me.role === "driver");
   const quote = pending && owner ? (ride.quote ? quoteBoxHtml(ride.quote) : `<div class="sub">${rideStops(ride).length ? "No estimate: this request has stops, so the client saw Price on request." : "No estimate was shown to the client."}</div>`) : "";
   const actions = pending && owner ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, `data-fare="${esc(ride.id)}"`, `data-approve="${esc(ride.id)}"`, roster, `data-drv="${esc(ride.id)}"`)}<div class="pend-actions"><button class="btn ghost" type="button" data-decline="${esc(ride.id)}">Decline</button></div>` : "";
-  return `<div class="list-btn${pending ? " pending-request card" : ""}" data-id="${esc(ride.id)}">
+  const card = `<div class="list-btn${pending ? " pending-request card" : ""}" data-id="${esc(ride.id)}">
       <div class="row"><span class="title">${esc(ride.clientName)}</span><span class="badge ${esc(ride.status)}">${esc(rideBadgeText(ride))}</span></div>
       <div class="sub when">${when}${fare}</div>
       <div class="sub">${esc(ride.pickup)} → ${esc(ride.dropoff)}</div>
@@ -781,6 +781,81 @@ function rideCardHtml(ride, pending, roster) {
       ${ride.driverName ? `<div class="sub">Driver: ${esc(ride.driverName)}</div>` : ""}
       ${trip}${phone}${notes}${quote}${actions}
     </div>`;
+  if (!canPickRideToDelete(ride, pending)) return card;
+  const kind = ride.status === "declined" ? "declined" : "cancelled";
+  return `<div class="ride-pick-wrap"><label class="check ride-pick"><input type="checkbox" data-del-ride="${esc(ride.id)}" aria-label="Select this ${kind} ride to delete"></label>${card}</div>`;
+}
+// Owner "Delete selected" (Dec 9, 2026): declined rides (often test rides) and cancelled rides on the Rides list.
+function canPickRideToDelete(ride, pending) {
+  if (pending || !isOwnerView()) return false;
+  return ride.status === "declined" || ride.status === "cancelled";
+}
+function deleteSelectedBoxHtml(rides) {
+  if (!isOwnerView() || !rides.some((ride) => canPickRideToDelete(ride, false))) return "";
+  return `<div id="del-rides-box"><button class="btn danger full" type="button" id="del-rides" disabled>Delete selected (0)</button><p class="sub" id="del-rides-msg" role="status"></p></div>`;
+}
+function selectedRideIds(root) {
+  return [...root.querySelectorAll("[data-del-ride]:checked")].map((el) => el.dataset.delRide);
+}
+function paintDeleteSelectedBtn(list) {
+  const b = list.querySelector("#del-rides");
+  if (!b) return;
+  const n = selectedRideIds(list).length;
+  b.textContent = "Delete selected (" + n + ")";
+  b.disabled = n < 1;
+}
+function wireDeleteSelected(list, gen) {
+  const box = list.querySelector("#del-rides-box");
+  if (!box) return;
+  const dropConfirm = () => { const c = box.querySelector("#del-rides-confirm"); if (c) c.remove(); };
+  list.querySelectorAll("[data-del-ride]").forEach((el) => {
+    el.onchange = () => {
+      const wrap = el.closest(".ride-pick-wrap");
+      if (wrap) wrap.classList.toggle("ride-pick-on", el.checked);
+      paintDeleteSelectedBtn(list);
+      dropConfirm();
+    };
+  });
+  box.querySelector("#del-rides").onclick = () => {
+    const ids = selectedRideIds(list);
+    if (!ids.length) return;
+    dropConfirm();
+    const n = ids.length;
+    const card = document.createElement("div");
+    card.className = "card";
+    card.id = "del-rides-confirm";
+    card.innerHTML = `<div class="title">Delete ${n} selected declined or cancelled ride${n === 1 ? "" : "s"}?</div>
+      <div class="sub">This can't be undone. Rides with an invoice, payment or trip-log entries are kept.</div>
+      <div class="pend-actions"><button class="btn danger" type="button" id="del-rides-yes">Delete</button><button class="btn ghost" type="button" id="del-rides-no">Never mind</button></div>`;
+    box.appendChild(card);
+    card.querySelector("#del-rides-no").onclick = dropConfirm;
+    card.querySelector("#del-rides-yes").onclick = async () => {
+      const yes = card.querySelector("#del-rides-yes"), no = card.querySelector("#del-rides-no");
+      yes.disabled = true;
+      no.disabled = true;
+      const r = await api("/api/rides/delete-selected", { method: "POST", body: { rideIds: ids, confirm: true } });
+      if (gen !== renderGen) return;
+      if (!r.data.ok) {
+        yes.disabled = false;
+        no.disabled = false;
+        const msg = box.querySelector("#del-rides-msg");
+        if (msg) msg.textContent = r.data.error || "Could not delete the selected rides.";
+        return;
+      }
+      const deleted = Number(r.data.deleted) || 0;
+      const kept = Array.isArray(r.data.skippedIds) ? r.data.skippedIds : [];
+      const rejected = Array.isArray(r.data.rejected) ? r.data.rejected : [];
+      let msg = deleted ? `Deleted ${deleted} ride${deleted === 1 ? "" : "s"}.` : "No rides were deleted.";
+      const keptN = kept.filter((k) => k.reason === "invoice_or_payment").length;
+      const tripN = kept.filter((k) => k.reason === "trip_log").length;
+      const otherN = rejected.length + kept.length - keptN - tripN;
+      if (keptN) msg += ` ${keptN} with an invoice or payment ${keptN === 1 ? "was" : "were"} kept.`;
+      if (tripN) msg += ` ${tripN} with trip-log entries ${tripN === 1 ? "was" : "were"} kept.`;
+      if (otherN) msg += ` ${otherN} ${otherN === 1 ? "was" : "were"} not declined or cancelled, or no longer there.`;
+      state.ridesNotice = msg;
+      route();
+    };
+  };
 }
 
 async function renderRides(gen) {
@@ -807,7 +882,12 @@ async function renderRides(gen) {
   if (!result.data.ok) { list.textContent = result.data.error || "Could not load rides."; return; }
   const rides = result.data.rides || [];
   const emptyRides = driverView ? "No rides assigned to you yet." : "No rides yet. Use + New, or share your booking page from More.";
-  if (!rides.length) { list.innerHTML = `<p>${emptyRides}</p>`; return; }
+  if (!rides.length) {
+    const notice = state.ridesNotice ? `<p class="note" id="rides-notice" role="status">${esc(state.ridesNotice)}</p>` : "";
+    state.ridesNotice = "";
+    list.innerHTML = notice + `<p>${emptyRides}</p>`;
+    return;
+  }
   const pending = rides.filter((ride) => ride.status === "requested");
   const approveRoster = pending.length && !driverView && state.me && state.me.accountKind === "fleet" && state.me.role === "owner" ? await loadApproveRoster() : null;
   if (gen !== renderGen) return;
@@ -820,12 +900,20 @@ async function renderRides(gen) {
     if (pending.length && !driverView) parts.push("<h2>Rides</h2>");
     parts.push(rest.map((ride) => rideCardHtml(ride, false)).join(""));
   }
+  const deleteBox = driverView ? "" : deleteSelectedBoxHtml(rest);
+  if (deleteBox) parts.unshift(deleteBox);
+  if (state.ridesNotice) {
+    parts.unshift(`<p class="note" id="rides-notice" role="status">${esc(state.ridesNotice)}</p>`);
+    state.ridesNotice = "";
+  }
   list.innerHTML = parts.join("") || `<p>${emptyRides}</p>`;
   wireApproveBlock(list);
+  wireDeleteSelected(list, gen);
   list.onclick = async (event) => {
     const approve = event.target.closest("[data-approve]");
     const decline = event.target.closest("[data-decline]");
     if (event.target.closest("[data-drv]") || event.target.closest(".approve-driver") || event.target.closest("[data-fare]") || event.target.closest(".approve-price label") || event.target.closest(".fare-hint")) return;
+    if (event.target.closest(".ride-pick")) return;
     if (approve || decline) {
       event.preventDefault();
       const id = (approve || decline).dataset.approve || (approve || decline).dataset.decline;

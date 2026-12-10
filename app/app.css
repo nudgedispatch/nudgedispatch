@@ -618,3 +618,14 @@ body.bookpage .gcv-lines { isolation: isolate; }
 .free-admin { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .free-admin h3 { margin: 0 0 6px; }
 .free-warn { color: var(--red); }
+
+/* Owner "Delete selected" for declined/cancelled rides (Dec 9, 2026). */
+.ride-pick-wrap { display: flex; align-items: stretch; gap: 6px; margin: 0 0 10px; min-width: 0; }
+.ride-pick-wrap .list-btn { flex: 1 1 auto; min-width: 0; margin: 0; }
+label.check.ride-pick { flex: 0 0 40px; width: 40px; display: flex; align-items: center; justify-content: center; min-height: 44px; margin: 0; cursor: pointer; }
+label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margin: 0; accent-color: var(--red); }
+.ride-pick-wrap.ride-pick-on .list-btn { border-color: var(--red); }
+#del-rides-box { margin: 0 0 12px; }
+#del-rides-box .btn.full { margin: 0; }
+#del-rides-confirm { margin-top: 10px; }
+#del-rides-confirm .title { font-weight: 700; }

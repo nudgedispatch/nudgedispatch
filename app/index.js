@@ -3079,6 +3079,7 @@ async function handleApi(request, env) {
     if (path === "/api/push/test" && method === "POST") return pushTest(request, env);
     if (path === "/api/rides" && method === "GET") return listRides(request, env);
     if (path === "/api/rides" && method === "POST") return createRide(request, env);
+    if (path === "/api/rides/delete-selected" && method === "POST") return deleteSelectedRides(request, env);
     const rideMatch = /^\/api\/rides\/([0-9a-f-]{36})$/.exec(path);
     if (rideMatch && method === "GET") return getRide(request, env, rideMatch[1]);
     if (rideMatch && method === "PATCH") return updateRide(request, env, rideMatch[1]);
@@ -4615,6 +4616,101 @@ async function listRides(request, env) {
   return json({ ok: true, rides: (rows.results || []).map((row) => rideJson(row, user.role)) });
 }
 __name(listRides, "listRides");
+// Owner "Delete selected" for declined and cancelled rides (Dec 9, 2026, Jesse). Often these are test rides.
+// Mirrors the Iron Gate CRM cleanup: checkbox-selected rides, owner only, every query scoped to the owner's company.
+// Deletable = shown as "Declined" (approval = 'declined') or "Cancelled" (status = 'cancelled') in the owner app.
+// Booking-page requests are rides rows, so a declined request is covered by the same rule; the legacy
+// ride_requests table is not read or written by the app.
+// Never deleted: completed rides (the only rides counted toward the 15-ride trial), open requests, scheduled rides,
+// and anything with a financial record (payment invoiced/paid, or an invoice row, PayPal invoice included).
+// Never deleted either: rides with trip-log entries. ride_trip_log is append-only (a trigger blocks DELETE) and
+// references rides(id), so such a ride cannot be removed without a migration. Declined requests are never started,
+// so test rides do not have trip-log entries.
+// Linked records of a deleted ride: flight alerts and live location rows are removed;
+// schedule occurrences and text-message log rows keep their row with ride_id cleared, so a confirmed regular-schedule
+// date is not offered again and the monthly text count does not change. No migration needed.
+var DELETE_RIDES_MAX = 50;
+var RIDE_DELETE_FINANCIAL_SQL = "(r.payment IN ('invoiced', 'paid') OR EXISTS (SELECT 1 FROM invoices i WHERE i.company_id = r.company_id AND i.ride_id = r.id))";
+var RIDE_DELETE_STATUS_SQL = "r.status <> 'completed' AND (r.approval = 'declined' OR (r.status = 'cancelled' AND r.approval <> 'requested'))";
+var RIDE_DELETE_TRIP_LOG_SQL = "EXISTS (SELECT 1 FROM ride_trip_log t WHERE t.company_id = r.company_id AND t.ride_id = r.id)";
+var RIDE_DELETE_ELIGIBLE_SQL = RIDE_DELETE_STATUS_SQL + " AND NOT " + RIDE_DELETE_FINANCIAL_SQL + " AND NOT " + RIDE_DELETE_TRIP_LOG_SQL;
+var RIDE_DELETE_ELIGIBLE_NO_TRIP_LOG_SQL = RIDE_DELETE_STATUS_SQL + " AND NOT " + RIDE_DELETE_FINANCIAL_SQL;
+function isMissingTable(error, table) {
+  const text = error instanceof Error ? error.message + " " + String(error.cause || "") : String(error);
+  return new RegExp("no such table: (\\w+\\.)?" + table, "i").test(text);
+}
+__name(isMissingTable, "isMissingTable");
+async function deleteSelectedRides(request, env) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  if (body.confirm !== true) return fail(400, "Confirm the delete first.");
+  if (!Array.isArray(body.rideIds) || !body.rideIds.length) return fail(400, "Select the declined or cancelled rides to delete.");
+  const ids = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const x of body.rideIds) {
+    if (typeof x !== "string" || !/^[0-9a-f-]{36}$/.test(x)) return fail(400, "Bad request.");
+    if (!seen.has(x)) { seen.add(x); ids.push(x); }
+  }
+  if (ids.length > DELETE_RIDES_MAX) return fail(400, "Delete up to " + DELETE_RIDES_MAX + " rides at a time.");
+  const ph = ids.map(() => "?").join(",");
+  const selectRows = /* @__PURE__ */ __name((tripLog) => env.DB.prepare(
+    `SELECT r.id, r.status, r.approval, r.payment, ${RIDE_DELETE_FINANCIAL_SQL} AS financial, ${tripLog ? RIDE_DELETE_TRIP_LOG_SQL : "0"} AS trip_log
+     FROM rides r WHERE r.company_id = ? AND r.id IN (${ph})`
+  ).bind(user.companyId, ...ids).all(), "selectRows");
+  let hasTripLogTable = true;
+  let rows;
+  try {
+    rows = (await selectRows(true)).results || [];
+  } catch (error) {
+    if (!isMissingTable(error, "ride_trip_log")) throw error;
+    hasTripLogTable = false;
+    rows = (await selectRows(false)).results || [];
+  }
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const eligible = [];
+  const skippedIds = [];
+  const rejected = [];
+  for (const id of ids) {
+    const r = byId.get(id);
+    // Another company's ride looks the same as a missing one.
+    if (!r) { rejected.push({ id, reason: "not_found" }); continue; }
+    const closed = r.status !== "completed" && (r.approval === "declined" || (r.status === "cancelled" && r.approval !== "requested"));
+    if (!closed) { rejected.push({ id, reason: "not_declined_or_cancelled", status: displayRideStatus(r) }); continue; }
+    if (Number(r.financial)) { skippedIds.push({ id, reason: "invoice_or_payment" }); continue; }
+    if (Number(r.trip_log)) { skippedIds.push({ id, reason: "trip_log" }); continue; }
+    eligible.push(id);
+  }
+  if (!eligible.length) {
+    return json({ ok: true, deleted: 0, ids: [], skipped: skippedIds.length, skippedIds, rejected });
+  }
+  const eph = eligible.map(() => "?").join(",");
+  const selected = `r.company_id = ? AND r.id IN (${eph}) AND ${hasTripLogTable ? RIDE_DELETE_ELIGIBLE_SQL : RIDE_DELETE_ELIGIBLE_NO_TRIP_LOG_SQL}`;
+  const inSelected = `company_id = ? AND ride_id IN (SELECT r.id FROM rides r WHERE ${selected})`;
+  // Dependent statements carry the company twice (their own row and the rides sub-select).
+  const bindDep = /* @__PURE__ */ __name((sql) => env.DB.prepare(sql).bind(user.companyId, user.companyId, ...eligible), "bindDep");
+  const bindRide = /* @__PURE__ */ __name((sql) => env.DB.prepare(sql).bind(user.companyId, ...eligible), "bindRide");
+  const head = [
+    bindDep("DELETE FROM flight_alerts WHERE " + inSelected),
+    bindDep("DELETE FROM driver_locations WHERE " + inSelected),
+    bindDep("DELETE FROM location_links WHERE " + inSelected),
+    bindDep("UPDATE sms_messages SET ride_id = NULL WHERE " + inSelected),
+    bindDep("UPDATE ride_schedule_occurrences SET ride_id = NULL WHERE " + inSelected)
+  ];
+  const tail = [
+    bindRide("DELETE FROM rides WHERE id IN (SELECT r.id FROM rides r WHERE " + selected + ")"),
+    env.DB.prepare(
+      "INSERT INTO admin_audit (id, actor_user_id, action, target_type, target_id, detail, created_at) VALUES (?, ?, 'rides.delete_selected', 'ride', 'bulk', ?, ?)"
+    ).bind(crypto.randomUUID(), user.userId, JSON.stringify({ companyId: user.companyId, deleted: eligible, skipped: skippedIds, rejected }), Date.now())
+  ];
+  const res = await env.DB.batch([...head, ...tail]);
+  const deleted = Number(res[res.length - 2].meta.changes) || 0;
+  return json({ ok: true, deleted, ids: deleted === eligible.length ? eligible : void 0, skipped: skippedIds.length, skippedIds, rejected });
+}
+__name(deleteSelectedRides, "deleteSelectedRides");
 async function ownedRide(env, user, id) {
   if (user.role === "driver") {
     return env.DB.prepare(`${RIDE_SELECT} WHERE r.company_id = ? AND r.id = ? AND r.driver_user_id = ?`).bind(user.companyId, id, user.userId).first();
