@@ -1302,6 +1302,21 @@ async function renderRide(id, gen) {
       if (!r.data.ok) omw.disabled = false;
     };
   }, 0);
+  setTimeout(() => {
+    wireInvoiceExtras();
+    const rev = document.querySelector("#sms-review");
+    if (!rev) return;
+    rev.onclick = async () => {
+      const msg = document.querySelector("#sms-review-msg");
+      rev.disabled = true;
+      const pre = await api("/api/rides/" + id + "/review-text", { method: "POST", body: { preview: true } });
+      if (!pre.data.ok) { msg.textContent = pre.data.error || "Could not prepare the text."; rev.disabled = false; return; }
+      if (!confirm("Send this text to the number ending " + pre.data.toLast4 + "?\n\n" + pre.data.preview)) { rev.disabled = false; return; }
+      const r = await api("/api/rides/" + id + "/review-text", { method: "POST", body: {} });
+      msg.textContent = r.data.ok ? "Text sent to the number ending " + r.data.toLast4 + "." : (r.data.error || "The text could not be sent.");
+      if (!r.data.ok) rev.disabled = false;
+    };
+  }, 0);
   const links = loc.data.ok && Array.isArray(loc.data.links) ? loc.data.links.filter((link) => !link.revokedAt) : [];
   box.innerHTML = `<article class="card">
       <div class="row"><h2>${esc(ride.clientName)}</h2><span class="badge ${esc(ride.status)}">${esc(schedule.now || label(ride.status))}</span></div>
@@ -1327,7 +1342,9 @@ async function renderRide(id, gen) {
       ${smsInfo && smsInfo.data && smsInfo.data.ok && smsInfo.data.addon && ride.status === "scheduled" && !driverView ? `<div class="card sms-box"><button class="btn ghost" id="sms-omw" type="button" ${smsInfo.data.ready ? "" : "disabled"}>Text client: on my way</button><p class="sub" id="sms-msg">${smsInfo.data.ready ? "You'll see the text before it is sent." : esc(smsInfo.data.problem)}</p></div>` : ""}
       ${schedule.undoStep != null && ride.status !== "cancelled" && ride.status !== "requested" && ride.status !== "declined" ? `<button class="btn ghost" id="undo" type="button">Undo last step</button>` : ""}
       ${ride.status === "scheduled" && !driverView ? `<button class="btn ghost" id="cancel" type="button">Cancel ride</button>` : ""}
+      ${ride.status === "completed" && !driverView && !invoice ? invoiceExtrasHtml() : ""}
       ${ride.status === "completed" && !driverView ? `<button class="btn" id="invoice" type="button">${invoice ? "Open invoice" : "Create invoice"}</button>` : ""}
+      ${ride.status === "completed" && !driverView && smsInfo && smsInfo.data && smsInfo.data.ok && smsInfo.data.addon ? `<div class="card sms-box"><button class="btn ghost" id="sms-review" type="button" ${smsInfo.data.ready ? "" : "disabled"}>Text client: ask for a review</button><p class="sub" id="sms-review-msg">${smsInfo.data.ready ? "You'll see the text before it is sent. Add your review link in More first." : esc(smsInfo.data.problem)}</p></div>` : ""}
     </div>
     ${!driverView && ride.status !== "requested" && ride.status !== "declined" ? `<a class="btn ghost full linkbtn-block noprint" id="edit-ride" href="#/rides/${esc(ride.id)}/edit">Edit ride</a>` : ""}
     ${!driverView && (ride.status === "scheduled" || ride.status === "completed") ? shareBlockHtml(ride) : ""}
@@ -1431,7 +1448,9 @@ async function renderRide(id, gen) {
   const invoiceBtn = document.querySelector("#invoice");
   if (invoiceBtn) invoiceBtn.onclick = async () => {
     if (invoice) { location.hash = "#/invoices/" + invoice.id; return; }
-    const next = await api("/api/rides/" + id + "/invoice", { method: "POST", body: {} });
+    const extras = readInvoiceExtras();
+    if (extras.error) return formError(extras.error);
+    const next = await api("/api/rides/" + id + "/invoice", { method: "POST", body: { addons: extras.addons } });
     if (gen !== renderGen) return;
     if (!next.data.ok) return formError(next.data.error);
     location.hash = "#/invoices/" + next.data.invoice.id;
@@ -1710,11 +1729,12 @@ async function renderNewRide(gen) {
 async function renderInvoice(id, gen) {
   setTabs(false);
   shell(`<div id="box" class="muted">Loading…</div>`);
-  const result = await api("/api/invoices/" + id);
+  const [result, smsInfo] = await Promise.all([api("/api/invoices/" + id), api("/api/sms/status").catch(() => null)]);
   if (gen !== renderGen) return;
   const box = document.querySelector("#box");
   if (!result.data.ok) { box.textContent = result.data.error || "Invoice not found."; return; }
   const invoice = result.data.invoice;
+  const canTextLink = !!(smsInfo && smsInfo.data && smsInfo.data.ok && smsInfo.data.addon && state.me && state.me.accountKind === "fleet" && invoice.receiptUrl);
   const business = invoice.business;
   const trip = invoice.trip;
   const logo = business.logoDataUrl ? `<img class="logo" alt="" src="${esc(business.logoDataUrl)}">` : "";
@@ -1731,7 +1751,10 @@ async function renderInvoice(id, gen) {
       <button class="btn ghost" id="print" type="button">Print</button>
       <button class="btn ghost" id="txt" type="button">Download text</button>
       <button class="btn ghost" id="html" type="button">Download page</button>
+      <button class="btn ghost" id="pdf" type="button">Download PDF</button>
     </div>
+    <p class="err noprint" id="pdf-err"></p>
+    ${canTextLink ? `<div class="card sms-box noprint"><button class="btn ghost" id="sms-invoice" type="button" ${smsInfo.data.ready && !paid ? "" : "disabled"}>Text invoice link from Nudge</button><p class="sub" id="sms-invoice-msg">${paid ? "This ride is already marked paid." : smsInfo.data.ready ? "Sends the rider a link to their receipt and the amount. You'll see the text first. Never sent automatically." : esc(smsInfo.data.problem)}</p></div>` : ""}
     ${payPalInvoiceHtml(invoice)}
     ${invoice.payment ? `<div class="row paid-row noprint"><span id="paid-state" class="${paid ? "paid-yes" : "muted"}">${paid ? "Paid" : "Not paid yet"}</span><button class="btn ghost" id="mark-paid" type="button" data-paid="${paid ? "1" : "0"}">${paid ? "Mark not paid" : "Mark paid"}</button></div><p class="err noprint" id="paid-err"></p>` : ""}
     <article class="sheet" id="sheet">
@@ -1747,7 +1770,7 @@ async function renderInvoice(id, gen) {
         <tr><td>Drop-off</td><td>${esc(trip.dropoff)}</td></tr>
         ${trip.returnDate ? `<tr><td>Return</td><td>${esc(longIssued(trip.returnDate))}${trip.returnTime ? " " + esc(time12(trip.returnTime)) : ""}</td></tr>` : ""}
         <tr><td>Passengers</td><td>${esc(trip.passengers)}</td></tr>
-        ${trip.tipCents ? `<tr class="tip-row"><td>Fare</td><td>${esc(money(trip.fareCents))}</td></tr><tr class="tip-row"><td>Tip</td><td>${esc(money(trip.tipCents))}</td></tr>` : ""}
+        ${trip.tipCents || (trip.addons && trip.addons.length) ? `<tr class="tip-row"><td>Fare</td><td>${esc(money(trip.fareCents))}</td></tr>${trip.tipCents ? `<tr class="tip-row"><td>Tip</td><td>${esc(money(trip.tipCents))}</td></tr>` : ""}${(trip.addons || []).map((a) => `<tr class="tip-row addon-row"><td>${esc(a.label)}</td><td>${a.qty > 1 ? esc(a.qty + " x " + money(a.unitCents) + " = ") : ""}${esc(money(a.qty * a.unitCents))}</td></tr>`).join("")}` : ""}
         ${trip.flight ? `<tr><td>Flight</td><td>${esc(trip.flight)}</td></tr>` : ""}
       </table>
       ${invoice.receiptUrl ? `<p class="sub">Rider receipt link (sent with Email and Text): <a href="${esc(invoice.receiptUrl)}" target="_blank" rel="noopener">${esc(invoice.receiptUrl)}</a></p>` : ""}
@@ -1756,6 +1779,33 @@ async function renderInvoice(id, gen) {
       <p>Nothing was sent automatically.</p>
     </article>`;
   document.querySelector("#print").onclick = () => window.print();
+  document.querySelector("#pdf").onclick = async () => {
+    const err = document.querySelector("#pdf-err");
+    err.textContent = "";
+    try {
+      const res = await fetch("/api/invoices/" + encodeURIComponent(invoice.id) + "/pdf", { headers: { "x-nudge-client": "1" }, credentials: "same-origin" });
+      if (!res.ok) { err.textContent = "Could not make the PDF."; return; }
+      const blob = await res.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "invoice-" + String(invoice.number).replace(/[^A-Za-z0-9_-]/g, "") + ".pdf";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch { err.textContent = "Could not make the PDF."; }
+  };
+  const smsInv = document.querySelector("#sms-invoice");
+  if (smsInv) smsInv.onclick = async () => {
+    const msg = document.querySelector("#sms-invoice-msg");
+    smsInv.disabled = true;
+    const pre = await api("/api/invoices/" + invoice.id + "/text", { method: "POST", body: { preview: true } });
+    if (!pre.data.ok) { msg.textContent = pre.data.error || "Could not prepare the text."; smsInv.disabled = false; return; }
+    if (!confirm("Send this text to the number ending " + pre.data.toLast4 + "?\n\n" + pre.data.preview)) { smsInv.disabled = false; return; }
+    const r = await api("/api/invoices/" + invoice.id + "/text", { method: "POST", body: {} });
+    msg.textContent = r.data.ok ? "Text sent to the number ending " + r.data.toLast4 + "." : (r.data.error || "The text could not be sent.");
+    if (!r.data.ok) smsInv.disabled = false;
+  };
   box.querySelectorAll("[data-copy]").forEach((button) => {
     button.onclick = async () => {
       const value = button.getAttribute("data-copy") || "";
@@ -1828,10 +1878,68 @@ function payPalInvoiceHtml(invoice) {
       <p class="err" id="pp-send-msg"></p></div>`;
 }
 
+// Extra charges on a new invoice (wait time, late night, and so on). Typed by the owner; nothing is added on its own.
+const EXTRA_PRESETS = ["Wait time", "Stop wait", "Late night", "Holiday", "Event day", "Far pickup", "Extra time", "Other"];
+function extraRowHtml(label, qty, unit) {
+  return `<div class="extra-row"><input class="extra-label" aria-label="Charge name" placeholder="Charge name" maxlength="60" value="${esc(label || "")}"><input class="extra-qty" aria-label="Quantity" inputmode="numeric" maxlength="2" value="${esc(qty || "1")}"><input class="extra-unit" aria-label="Price each in dollars" inputmode="decimal" placeholder="$ each" maxlength="9" value="${esc(unit || "")}"><button class="btn ghost extra-remove" type="button" aria-label="Remove this charge">&times;</button></div>`;
+}
+function invoiceExtrasHtml() {
+  return `<details class="extras noprint" id="extras"><summary>Extra charges (optional)</summary>
+    <p class="sub">Added to the invoice total when you create it. Leave empty for the ride fare only.</p>
+    <div class="extra-presets">${EXTRA_PRESETS.map((name) => `<button class="btn ghost" type="button" data-extra-preset="${esc(name)}">${esc(name)}</button>`).join("")}</div>
+    <div id="extra-rows"></div>
+    <p class="sub" id="extra-total"></p></details>`;
+}
+function readInvoiceExtras() {
+  const rows = [...document.querySelectorAll("#extra-rows .extra-row")];
+  const addons = rows.map((row) => ({ label: row.querySelector(".extra-label").value.trim(), qty: row.querySelector(".extra-qty").value.trim() || "1", unit: row.querySelector(".extra-unit").value.trim() }))
+    .filter((a) => a.label || a.unit);
+  for (const a of addons) {
+    if (!a.label) return { error: "Name each extra charge." };
+    if (!/^\$?\d{1,7}(\.\d{1,2})?$/.test(a.unit)) return { error: "Enter a price in dollars for " + a.label + "." };
+    if (!/^\d{1,2}$/.test(a.qty) || Number(a.qty) < 1) return { error: "Quantity for " + a.label + " must be a whole number." };
+  }
+  return { addons };
+}
+function wireInvoiceExtras() {
+  const holder = document.querySelector("#extra-rows");
+  if (!holder) return;
+  const remembered = (name) => { try { return localStorage.getItem("nd-extra:" + name) || ""; } catch { return ""; } };
+  const total = () => {
+    const r = readInvoiceExtras();
+    const out = document.querySelector("#extra-total");
+    if (!out) return;
+    const cents = r.error ? 0 : r.addons.reduce((sum, a) => sum + Math.round(Number(a.unit.replace("$", "")) * 100) * Number(a.qty), 0);
+    out.textContent = cents ? "Extra charges: " + money(cents) + " (added to the fare and tip)." : "";
+  };
+  const add = (label, unit) => {
+    holder.insertAdjacentHTML("beforeend", extraRowHtml(label, "1", unit));
+    const row = holder.lastElementChild;
+    row.querySelector(".extra-remove").onclick = () => { row.remove(); total(); };
+    row.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => {
+      const lab = row.querySelector(".extra-label").value.trim();
+      const val = row.querySelector(".extra-unit").value.trim();
+      if (input.classList.contains("extra-unit") && lab && /^\d+(\.\d{1,2})?$/.test(val)) { try { localStorage.setItem("nd-extra:" + lab, val); } catch { /* private mode */ } }
+      total();
+    }));
+    total();
+  };
+  document.querySelectorAll("[data-extra-preset]").forEach((button) => {
+    button.onclick = () => {
+      const name = button.getAttribute("data-extra-preset");
+      add(name === "Other" ? "" : name, name === "Other" ? "" : remembered(name));
+      const rows = holder.querySelectorAll(".extra-row");
+      const last = rows[rows.length - 1];
+      if (last) last.querySelector(name === "Other" ? ".extra-label" : ".extra-unit").focus();
+    };
+  });
+}
+
 function payOptionHtml(option, fare) {
   if (option.kind === "cash") return `<li><strong>Cash</strong> · ${esc(option.display)}</li>`;
   if (option.kind === "zelle") return `<li><strong>Zelle</strong> · <span class="handle">${esc(option.display)}</span> <button class="btn ghost copy noprint" type="button" data-copy="${esc(option.copy)}">Copy</button></li>`;
-  return `<li><strong>${esc(option.label)}</strong> · <span class="handle">${esc(option.display)}</span><br><a class="paylink" href="${esc(option.url)}" target="_blank" rel="noopener noreferrer">Pay ${esc(fare)} with ${esc(option.label)}</a></li>`;
+  const qr = option.kind === "cashapp" && option.qrSvg && /^<svg /.test(option.qrSvg) ? `<br><img class="pay-qr" alt="Cash App QR code for ${esc(fare)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(option.qrSvg)}"><br><span class="sub">Scan to pay ${esc(fare)} with Cash App</span>` : "";
+  return `<li><strong>${esc(option.label)}</strong> · <span class="handle">${esc(option.display)}</span><br><a class="paylink" href="${esc(option.url)}" target="_blank" rel="noopener noreferrer">Pay ${esc(fare)} with ${esc(option.label)}</a>${qr}</li>`;
 }
 
 // mailto:/sms: links that open the owner's own mail or messages app. Nothing is sent by the server.
@@ -2599,6 +2707,7 @@ async function renderSettings(gen) {
       <label class="full">Payment note (optional)<textarea id="pay" placeholder="Anything else clients should know, like card in the car or tips appreciated.">${esc(s.paymentInstructions)}</textarea></label>
       <label class="full">Terms<textarea id="terms">${esc(s.terms)}</textarea></label>
       <label class="full">Gratuity line<input id="gratuity" value="${esc(s.gratuityNote)}"></label>
+      ${s.reviewReady ? `<label class="full">Review link (optional)<input id="reviewUrl" type="url" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="https://g.page/r/..." value="${esc(s.reviewUrl || "")}"><span class="sub">Your Google review link. The "Text client: ask for a review" button on a completed ride sends it, once per ride, only when you tap it.</span></label>` : ""}
       <label class="full">Logo (optional)<input id="logo" type="file" accept="image/*,image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif">
         <span class="sub">PNG, JPG, WebP, or HEIC. We'll resize it to 384px and save a PNG under 120 KB.</span>
       </label>
@@ -2620,7 +2729,7 @@ async function renderSettings(gen) {
     </form>
     ${state.me.role === "owner" ? `<section class="card" id="paypal-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<section class="card" id="assisted-card" hidden></section>` : ""}
-    <p class="note">Invoices are never sent by the app. Email and Text on an invoice open your own mail or messages app so you send it yourself.</p>
+    <p class="note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
     <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     ${state.me.role === "owner" ? accountCardHtml() : ""}
     <button class="btn ghost full" id="out" type="button">Sign out</button>`;
@@ -2673,6 +2782,7 @@ async function renderSettings(gen) {
       terms: document.querySelector("#terms").value,
       gratuityNote: document.querySelector("#gratuity").value,
     };
+    if (document.querySelector("#reviewUrl")) body.reviewUrl = document.querySelector("#reviewUrl").value.trim();
     if (document.querySelector("#themeColor")) body.themeColor = document.querySelector("#themeColor").value.trim();
     const file = document.querySelector("#logo").files[0];
     if (file) {

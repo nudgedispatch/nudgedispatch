@@ -615,6 +615,14 @@ async function readJson(request) {
   }
 }
 __name(readJson, "readJson");
+// Like readJson, but a request with no body at all is an empty object (older callers post nothing).
+async function readOptionalJson(request) {
+  const type = request.headers.get("content-type") || "";
+  const len = request.headers.get("content-length");
+  if (!type && (len === null || len === "0")) return {};
+  return readJson(request);
+}
+__name(readOptionalJson, "readOptionalJson");
 function str(v, max) {
   if (typeof v !== "string") return "";
   return v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max);
@@ -1483,6 +1491,8 @@ function settingsJson(row) {
     logoDataUrl: row.logo_data_url,
     themeColor: row.theme_color || "",
     paymentMethods: parseStoredPaymentMethods(row.payment_methods_json),
+    reviewUrl: typeof row.review_url === "string" ? row.review_url : "",
+    reviewReady: "review_url" in row,
     updatedAt: row.updated_at
   };
 }
@@ -3363,6 +3373,12 @@ async function handleApi(request, env) {
     if (path === "/api/paypal/credentials/test" && method === "POST") return testPayPalCredentials(request, env);
     const invoiceGet = /^\/api\/invoices\/([0-9a-f-]{36})$/.exec(path);
     if (invoiceGet && method === "GET") return getInvoice(request, env, invoiceGet[1]);
+    const invoicePdf = /^\/api\/invoices\/([0-9a-f-]{36})\/pdf$/.exec(path);
+    if (invoicePdf && method === "GET") return getInvoicePdf(request, env, invoicePdf[1]);
+    const invoiceTextRoute = /^\/api\/invoices\/([0-9a-f-]{36})\/text$/.exec(path);
+    if (invoiceTextRoute && method === "POST") return postInvoiceText(request, env, invoiceTextRoute[1]);
+    const reviewTextRoute = /^\/api\/rides\/([0-9a-f-]{36})\/review-text$/.exec(path);
+    if (reviewTextRoute && method === "POST") return postReviewText(request, env, reviewTextRoute[1]);
     const invoicePayPal = /^\/api\/invoices\/([0-9a-f-]{36})\/paypal$/.exec(path);
     if (invoicePayPal && method === "POST") return sendPayPalInvoice(request, env, invoicePayPal[1]);
     const invoicePayPalSync = /^\/api\/invoices\/([0-9a-f-]{36})\/paypal\/sync$/.exec(path);
@@ -4300,7 +4316,7 @@ async function smsStatus(request, env) {
 __name(smsStatus, "smsStatus");
 // Owner "Sent texts" list (Dec 9, 2026): every text Nudge sent or tried to send for this company, newest first.
 // Read only. The app never stores the message body or the full number, only the last four digits.
-var SENT_TEXT_KINDS = { on_my_way: "On my way", arrived: "Arrived" };
+var SENT_TEXT_KINDS = { on_my_way: "On my way", arrived: "Arrived", invoice: "Invoice link", review: "Review request" };
 async function listSentTexts(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -5832,7 +5848,7 @@ async function maybeSendArrivedText(env, user, ride) {
   }
 }
 __name(maybeSendArrivedText, "maybeSendArrivedText");
-function invoiceText(settings, ride, number, issuedOn) {
+function invoiceText(settings, ride, number, issuedOn, addons = []) {
   const contact = [settings.address, settings.phone, settings.email, settings.website].filter(Boolean).join(" | ");
   const trip = [
     `Date / time: ${longDate(ride.pickup_date)}, ${time12(ride.pickup_time)}`,
@@ -5874,7 +5890,8 @@ function invoiceText(settings, ride, number, issuedOn) {
     if (clock.returnTripMinutes !== null) trip.push(`Return trip: ${clock.returnTripMinutes} min`);
   }
   const tipCents = Number(ride.tip_cents) || 0;
-  const totalCents = ride.fare_cents + tipCents;
+  const addonCents = addonTotalCents(addons);
+  const totalCents = ride.fare_cents + tipCents + addonCents;
   const payWith = payLines(payOptions(parseStoredPaymentMethods(settings.payment_methods_json), totalCents, number));
   const howToPay = payWith.length
     ? ["Pay with", ...payWith, ...(settings.payment_instructions ? ["", "Payment note", settings.payment_instructions] : [])]
@@ -5897,6 +5914,7 @@ function invoiceText(settings, ride, number, issuedOn) {
     "",
     `1. Car service    ${money(ride.fare_cents)}`,
     ...tipCents > 0 ? [`2. Tip    ${money(tipCents)}`] : [],
+    ...addonTextLines(addons, tipCents > 0 ? 3 : 2, money),
     "",
     ...howToPay,
     "",
@@ -6114,9 +6132,14 @@ async function createInvoice(request, env, rideId) {
   const settings = await loadSettings(env, user.companyId);
   if (!settings || !settings.business_name) return fail(400, "Add your business name in More before creating an invoice.");
   const client = await ownedClient(env, user.companyId, ride.client_id);
+  // Extra charges (wait time, late night, and so on) are typed by the owner when the invoice is created.
+  const body = await readOptionalJson(request);
+  if (isResponse(body)) return body;
+  const extra = readAddons(body.addons);
+  if (extra.error) return fail(400, extra.error);
   const issuedOn = todayIso();
   const number = await nextInvoiceNumber(env, user.companyId, settings.prefix);
-  const snapshot = invoiceText(settings, ride, number, issuedOn);
+  const snapshot = invoiceText(settings, ride, number, issuedOn, extra.addons);
   const trip = {
     date: ride.pickup_date,
     time: ride.pickup_time,
@@ -6127,6 +6150,7 @@ async function createInvoice(request, env, rideId) {
     flight: ride.flight,
     fareCents: ride.fare_cents,
     ...Number(ride.tip_cents) > 0 ? { tipCents: Number(ride.tip_cents) } : {},
+    ...extra.addons.length ? { addons: extra.addons } : {},
     tripType: ride.trip_type || "",
     ...ride.return_date ? { returnDate: ride.return_date, returnTime: ride.return_time || "" } : {},
     ...ride.leg ? { groupId: ride.group_id || "", leg: ride.leg } : {}
@@ -6136,7 +6160,7 @@ async function createInvoice(request, env, rideId) {
   await env.DB.prepare(
     `INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, bill_phone, bill_email, trip_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(id, user.companyId, rideId, number, ride.fare_cents + (Number(ride.tip_cents) || 0), issuedOn, snapshot, ride.client_name, client?.phone || "", client?.email || "", JSON.stringify(trip), now).run();
+  ).bind(id, user.companyId, rideId, number, ride.fare_cents + (Number(ride.tip_cents) || 0) + extra.totalCents, issuedOn, snapshot, ride.client_name, client?.phone || "", client?.email || "", JSON.stringify(trip), now).run();
   if (ride.payment === "unpaid") {
     await env.DB.prepare("UPDATE rides SET payment = 'invoiced', updated_at = ? WHERE company_id = ? AND id = ?").bind(now, user.companyId, rideId).run();
   }
@@ -6273,7 +6297,7 @@ async function getInvoice(request, env, id) {
       snapshotText,
       billTo: { name: row.bill_name, phone: row.bill_phone, email: row.bill_email },
       payment: row.ride_payment || "",
-      payWith,
+      payWith: payWith.map((o) => (o.kind === "cashapp" && o.url ? { ...o, qrSvg: qrSvgOf(o.url) } : o)),
       payLines: payLines(payWith),
       paypal,
       trip: JSON.parse(String(row.trip_json)),
@@ -6292,6 +6316,136 @@ async function getInvoice(request, env, id) {
   });
 }
 __name(getInvoice, "getInvoice");
+// Invoice PDF (owner only): the same numbers as the invoice sheet, drawn on the server. Nothing is sent anywhere.
+async function getInvoicePdf(request, env, id) {
+  const res = await getInvoice(request, env, id);
+  if (!res.ok) return res;
+  const { invoice } = await res.json();
+  const trip = invoice.trip || {};
+  const business = invoice.business || {};
+  const addons = storedAddons(trip);
+  const tipCents = Number(trip.tipCents) || 0;
+  const items = [["Car service", money(Number(trip.fareCents) || Number(invoice.amountCents) - tipCents - addonTotalCents(addons))]];
+  if (tipCents > 0) items.push(["Tip", money(tipCents)]);
+  for (const a of addons) items.push([a.qty > 1 ? `${a.label} (${a.qty} x ${money(a.unitCents)})` : a.label, money(a.qty * a.unitCents)]);
+  const tripRows = [];
+  if (trip.leg) tripRows.push(["Trip", `Round trip leg ${trip.leg} of 2`]);
+  else if (trip.tripType === "round-trip") tripRows.push(["Trip", "Round trip"]);
+  tripRows.push(["When", `${longDate(trip.date)}, ${time12(trip.time)}`], ["Pickup", trip.pickup || ""]);
+  (Array.isArray(trip.stops) ? trip.stops : []).forEach((stop, i) => tripRows.push([`Stop ${i + 1}`, String(stop)]));
+  tripRows.push(["Drop-off", trip.dropoff || ""]);
+  if (trip.returnDate) tripRows.push(["Return", `${longDate(trip.returnDate)}${trip.returnTime ? ", " + time12(trip.returnTime) : ""}`]);
+  tripRows.push(["Passengers", String(trip.passengers ?? "")]);
+  if (trip.flight) tripRows.push(["Flight", trip.flight]);
+  const cashapp = (invoice.payWith || []).find((o) => o.kind === "cashapp" && o.url);
+  const bytes = buildInvoicePdf({
+    business: business.name || "",
+    contact: [business.address, business.phone, business.email, business.website].filter(Boolean).join(" | "),
+    number: invoice.number,
+    issued: longDate(invoice.issuedOn),
+    due: "on receipt",
+    total: money(Number(invoice.amountCents)),
+    billTo: [invoice.billTo && invoice.billTo.name, invoice.billTo && invoice.billTo.phone, invoice.billTo && invoice.billTo.email],
+    trip: tripRows,
+    items,
+    payLines: Array.isArray(invoice.payLines) ? invoice.payLines : [],
+    notes: [business.paymentInstructions, business.terms, business.gratuityNote].filter(Boolean),
+    qr: cashapp ? { text: cashapp.url, caption: "Scan to pay with Cash App" } : null
+  });
+  const file = "invoice-" + String(invoice.number).replace(/[^A-Za-z0-9_-]/g, "") + ".pdf";
+  return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="${file}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+}
+__name(getInvoicePdf, "getInvoicePdf");
+
+// Owner-tapped texts from the server (the owner's texting add-on, same gates and meter as On my way).
+// Never automatic: every send is one button press, preview first, and each kind goes out once per ride.
+async function sendManualText(env, user, ride, kind, build, preview) {
+  const company = await billingRow(env, user.companyId);
+  if (!company || !smsOn(company) || !smsAllowed(planOf(company))) return fail(403, "The texting add-on is not on for this account.");
+  if (!payingNow(company)) return fail(403, SMS_NOT_PAYING_NOTE);
+  const problem = textingProblem(env);
+  if (problem) return fail(503, problem);
+  const already = await env.DB.prepare("SELECT id FROM sms_messages WHERE ride_id = ? AND kind = ? AND status = 'sent'").bind(ride.id, kind).first();
+  if (already) return fail(409, "This text was already sent for this ride.");
+  const to = usCanadaE164(ride.client_phone || "");
+  const now = Date.now();
+  const msgId = crypto.randomUUID();
+  const last4 = to ? to.slice(-4) : null;
+  const blocked = recipientProblem(env, to);
+  if (blocked) {
+    await env.DB.prepare("INSERT INTO sms_messages (id, company_id, ride_id, user_id, kind, to_last4, status, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, 'blocked', ?, ?)")
+      .bind(msgId, company.id, ride.id, user.userId, kind, last4, blocked, now).run();
+    return fail(422, blocked);
+  }
+  const settings = await env.DB.prepare("SELECT business_name FROM invoice_settings WHERE company_id = ?").bind(company.id).first();
+  const built = await build((settings && settings.business_name) || company.name);
+  if (built.error) return fail(built.status || 409, built.error);
+  if (preview === true) return json({ ok: true, preview: built.message, toLast4: last4 });
+  const sent = await sendBlandSms(env, to, built.message, "nudge-" + ride.id + "-" + kind);
+  if (!sent.ok) {
+    await env.DB.prepare("INSERT INTO sms_messages (id, company_id, ride_id, user_id, kind, to_last4, status, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, 'failed', ?, ?)")
+      .bind(msgId, company.id, ride.id, user.userId, kind, last4, sent.reason, now).run();
+    return fail(502, sent.reason);
+  }
+  try {
+    await env.DB.prepare("INSERT INTO sms_messages (id, company_id, ride_id, user_id, kind, to_last4, status, provider_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sent', ?, ?)")
+      .bind(msgId, company.id, ride.id, user.userId, kind, last4, sent.messageId || null, now).run();
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE/i.test(error.message)) return fail(409, "This text was already sent for this ride.");
+    throw error;
+  }
+  let metered = false;
+  if (company.stripe_customer_id && !stripeKeyProblem(env)) {
+    try {
+      await reportSmsUsage(env, company.stripe_customer_id, msgId, 1);
+      await env.DB.prepare("UPDATE sms_messages SET meter_reported_at = ? WHERE id = ?").bind(Date.now(), msgId).run();
+      metered = true;
+    } catch (error) {
+      console.log(JSON.stringify({ level: "warn", msg: "sms meter", name: error instanceof Error ? error.name : "Error" }));
+    }
+  }
+  return json({ ok: true, sent: true, toLast4: last4, metered });
+}
+__name(sendManualText, "sendManualText");
+async function postInvoiceText(request, env, id) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const body = await readOptionalJson(request);
+  if (isResponse(body)) return body;
+  const inv = await env.DB.prepare("SELECT id, ride_id, number, amount_cents FROM invoices WHERE company_id = ? AND id = ?").bind(user.companyId, id).first();
+  if (!inv) return fail(404, "Invoice not found.");
+  const ride = await ownedRide(env, user, inv.ride_id);
+  if (!ride) return fail(404, "Ride not found.");
+  if (ride.payment === "paid") return fail(409, "This ride is already marked paid.");
+  return sendManualText(env, user, ride, "invoice", async (businessName) => {
+    if (user.accountKind !== "fleet") return { error: "The rider receipt link is for company accounts.", status: 409 };
+    const token = await ensureReceiptToken(env, user.companyId, inv.id);
+    if (!token) return { error: "The rider receipt link is not available yet (database update needed).", status: 409 };
+    const url = new URL(request.url).origin + "/r/" + token;
+    return { message: invoiceLinkMessage({ company: businessName, clientName: ride.client_name, number: inv.number, amount: money(Number(inv.amount_cents)), url }) };
+  }, body.preview);
+}
+__name(postInvoiceText, "postInvoiceText");
+async function postReviewText(request, env, rideId) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const body = await readOptionalJson(request);
+  if (isResponse(body)) return body;
+  const ride = await ownedRide(env, user, rideId);
+  if (!ride) return fail(404, "Ride not found.");
+  if (ride.status !== "completed") return fail(409, "Ask for a review after the ride is complete.");
+  return sendManualText(env, user, ride, "review", async (businessName) => {
+    const settings = await loadSettings(env, user.companyId);
+    const url = settings && typeof settings.review_url === "string" ? settings.review_url : "";
+    if (!url) return { error: "Add your review link in More first.", status: 409 };
+    return { message: reviewMessage({ company: businessName, clientName: ride.client_name, url }) };
+  }, body.preview);
+}
+__name(postReviewText, "postReviewText");
 // PayPal invoicing settings (owner only). The secret is write-only: responses carry only its last 4.
 function paypalSettingsJson(env, summary, request) {
   return {
@@ -6808,11 +6962,19 @@ async function putSettings(request, env) {
     if (checked.error) return fail(400, checked.error);
     paymentMethods = checked.methods;
   }
+  let reviewUrl = null;
+  if (body.reviewUrl !== void 0) {
+    if (!("review_url" in existing)) return fail(409, "Saving a review link needs a database update first. Ask your Nudge Dispatch contact.");
+    const checked = readReviewUrl(body.reviewUrl);
+    if (checked.error) return fail(400, checked.error);
+    reviewUrl = checked.url;
+  }
   const now = Date.now();
   await env.DB.prepare(
     `UPDATE invoice_settings SET business_name = ?, address = ?, phone = ?, email = ?, website = ?, payment_instructions = ?,
       gratuity_note = ?, terms = ?, prefix = ?, next_number = ?, logo_data_url = ?, theme_color = ?, payment_methods_json = ?, updated_at = ? WHERE company_id = ?`
   ).bind(businessName, address, phone, email, website, paymentInstructions, gratuityNote, terms, prefix, nextNumber, logo, themeColor, JSON.stringify(paymentMethods), now, user.companyId).run();
+  if (reviewUrl !== null) await env.DB.prepare("UPDATE invoice_settings SET review_url = ? WHERE company_id = ?").bind(reviewUrl, user.companyId).run();
   const row = await loadSettings(env, user.companyId);
   const bookingSlug = await ensureBookingSlug(env, user.companyId);
   return json({ ok: true, settings: row ? { ...settingsJson(row), bookingSlug, bookingPath: bookingSlug ? "/book/" + bookingSlug + "/" : "" } : null });
@@ -7151,6 +7313,7 @@ import { assistedActive, assistedChatOrigin, assistedEnableProblem, assistedJson
 import { verifyStripeSignature, HANDLED_EVENTS, subStatusToBilling, refsOf, paidThroughMs, webhookLivemodeDecision } from "./stripe_webhook.js";
 import { usCanadaE164, onMyWayMessage, arrivedMessage, sendBlandSms, textingProblem, recipientProblem, smsMode } from "./sms.js";
 import { meetingPointForArrived } from "./progress-nav.js";
+import { readAddons, storedAddons, addonTotalCents, addonTextLines, qrSvgOf, invoiceLinkMessage, reviewMessage, readReviewUrl, buildInvoicePdf } from "./invoice-extras.js";
 import { readSchedule, parseDayList, matchDate, pendingOccurrences, describeSchedule, monthEndNote, todayInZone, addDays, shortDate, MAX_LOOKAHEAD_DAYS } from "./schedules.js";
 import { bookingShortName, applyBookingPageHtml } from "./booking-shell.js";
 import { publicWebsiteUrl } from "./public-website.js";
