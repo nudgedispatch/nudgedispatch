@@ -110,8 +110,10 @@ export function validateRateSheet(input) {
   }
   const byName = new Map(vehicles.map((v) => [v.name.toLowerCase(), v]));
   const fixIdFor = (key) => {
-    // UI sends prices keyed by vehicle name (ids are derived on save).
-    const v = byName.get(String(key || "").toLowerCase()) || vehicles.find((x) => x.id === key);
+    // UI sends prices keyed by vehicle name (ids are derived on save). Clean the key the same way
+    // vehicle names are cleaned (trim, collapse spaces, 30 chars) so "Sedan " still finds "Sedan".
+    const raw = String(key || "");
+    const v = byName.get(cleanText(raw, 30).toLowerCase()) || vehicles.find((x) => x.id === raw);
     return v ? v.id : "";
   };
 
@@ -128,13 +130,35 @@ export function validateRateSheet(input) {
     const areaKeywords = area ? keywordList(f.areaKeywords, area) : [];
     const pricesIn = f.prices && typeof f.prices === "object" ? f.prices : {};
     const prices = {};
-    for (const [key, p] of Object.entries(pricesIn)) {
-      const id = fixIdFor(key);
-      if (!id || !p || typeof p !== "object") continue;
+    // The editor sends prices as an array lined up with the vehicles (by position). Older editors sent
+    // an object keyed by vehicle name, which may still have the raw spacing the owner typed.
+    const entries = Array.isArray(pricesIn) ? pricesIn.map((p, vi) => [vi, p]) : Object.entries(pricesIn);
+    for (const [key, p] of entries) {
+      let id;
+      let label;
+      if (Array.isArray(pricesIn)) {
+        const v = vehicles[key];
+        id = v ? v.id : "";
+        label = v ? v.name : `Vehicle ${key + 1}`;
+      } else {
+        id = fixIdFor(key);
+        label = cleanText(key, 30) || String(key);
+      }
+      if (!p || typeof p !== "object") {
+        // A bare amount (not { oneWay, roundTrip }) used to be skipped without a word.
+        if (p !== null && p !== undefined && p !== "") {
+          return { error: `${place}: enter the ${label} price in dollars, such as 95.` };
+        }
+        continue;
+      }
       const oneWay = dollarsToCents(p.oneWay);
       const roundTrip = dollarsToCents(p.roundTrip);
       if (Number.isNaN(oneWay) || Number.isNaN(roundTrip)) return { error: `${place}: enter prices in dollars, such as 95.` };
       if (oneWay === null && roundTrip === null) continue;
+      if (!id) {
+        const shown = label.length > 20 ? label.slice(0, 20) + "\u2026" : label;
+        return { error: `${place}: couldn't match the price for "${shown}" to a vehicle. Check the vehicle names and save again.` };
+      }
       if (oneWay === null) return { error: `${place}: set the one-way price before a round-trip price.` };
       prices[id] = { oneWay, roundTrip };
     }
@@ -269,6 +293,7 @@ export function needsDistance(sheet, req) {
   if (!req || req.tripType === "hourly") return false;
   const v = (sheet.vehicles || []).find((x) => x.id === req.vehicle);
   if (!v || !v.distance) return false;
+  if (Number(req.hours) > 0 && v.hourlyRate !== null) return false; // priced by the hour instead
   if (!req.pickup || !req.dropoff) return false;
   return !findFlatFare(sheet, v.id, req.pickup, req.dropoff);
 }
@@ -286,7 +311,11 @@ export function computeQuote(sheet, req, route) {
   let fareCents, basis, label, fareLine;
   let extra = {};
   let oneWayCents = null;
-  if (tripType === "hourly") {
+  // Hours given on a one-way/round-trip request (e.g. the owner's Try a quote) mean hourly pricing,
+  // if the vehicle has an hourly rate. Otherwise fall through to flat fares / distance as before.
+  const hoursGiven = Number(req.hours) > 0;
+  const hourlyByHours = tripType !== "hourly" && hoursGiven && v.hourlyRate !== null;
+  if (tripType === "hourly" || hourlyByHours) {
     if (v.hourlyRate === null) return { available: false, reason: "no-hourly", message: `${v.name} isn't offered by the hour. Send the request and the operator will quote it.` };
     const h = Number(req.hours);
     if (!(h > 0) || h > 24) return { available: false, reason: "hours", message: "Choose how many hours." };
@@ -349,7 +378,7 @@ export function computeQuote(sheet, req, route) {
   } else {
     notes.push("Gratuity not included.");
   }
-  return { available: true, totalCents: total, basis, tripType, vehicle: v.name, label, lines, notes, ...extra, ...(tripType === "hourly" ? { hours: Number(req.hours) } : {}), ...(tripType === "round-trip" && oneWayCents != null ? { oneWayCents, roundTripFactor: sheet.roundTripFactor } : {}) };
+  return { available: true, totalCents: total, basis, tripType, vehicle: v.name, label, lines, notes, ...extra, ...(basis === "hourly" ? { hours: Number(req.hours) } : {}), ...(tripType === "round-trip" && oneWayCents != null ? { oneWayCents, roundTripFactor: sheet.roundTripFactor } : {}) };
 }
 
 export const formatCents = fmt;
