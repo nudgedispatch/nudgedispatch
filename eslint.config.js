@@ -28,7 +28,7 @@ export default [
       "app/paypal.js",
       "app/paypal-mock.js",
       "app/concierge.js",
-      "app/concierge-api.js",
+      "app/concierge-api.js", "app/concierge-booking-api.js",
       "chat-worker/src/**/*.js",
       "test/**/*.js",
       "scripts/**/*.js",

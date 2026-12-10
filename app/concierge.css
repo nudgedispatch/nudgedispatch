@@ -50,3 +50,17 @@ table.cb-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 @media (min-width: 1280px) {
   .cb-grid.cos { grid-template-columns: 1fr 1fr 1fr; }
 }
+.cb-stop { display: flex; gap: 8px; align-items: flex-end; }
+.cb-stop label { flex: 1; min-width: 0; }
+.cb-stop .btn { flex: 0 0 auto; }
+a.cb-card { display: block; color: var(--text); text-decoration: none; }
+.cb-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; }
+.cb-item-when { grid-column: 1 / -1; color: var(--teal-2); font-weight: 700; font-size: 14px; }
+.cb-item-main { min-width: 0; }
+.cb-item-end { text-align: right; }
+.cb-item-price { font-weight: 700; margin-top: 6px; }
+.cb-reply { text-align: center; }
+.cb-clock { font-size: 32px; font-weight: 700; margin: 4px 0 0; color: var(--teal-2); }
+.cb-price-note { color: var(--text); font-weight: 600; }
+.cb-co .cb-price { margin-bottom: 2px; }
+.cb-co > .btn { margin-top: 10px; }

@@ -81,3 +81,21 @@ export async function hotel(worker, name = "Avalon Hotel", lat = 34.0705, lng = 
   assert.equal(r.status, 201, JSON.stringify(r.data));
   return r.data.hotel;
 }
+
+// A company with a rate sheet that joins the concierge network. base: "@lat,lng" pins its point in local tests.
+export async function networkCompany(worker, { email, name, lat, lng, vehicles, serviceMiles = 10, join = true, rates = true }) {
+  const session = await owner(worker, email, name);
+  if (rates) {
+    const r = await call(worker, "/api/rate-sheet", { method: "PUT", session, body: { enabled: true, rateSheet: { vehicles: vehicles || [{ name: "Sedan", seats: 3, base: "20", perMile: "3" }, { name: "SUV", seats: 6, base: "30", perMile: "4" }] } } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  }
+  if (join) {
+    const n = await call(worker, "/api/concierge-network", { method: "PUT", session, body: { acceptBookings: true, baseAddress: `${name} base @${lat},${lng}`, serviceMiles, showDrivers: true, acceptTerms: true } });
+    assert.equal(n.status, 200, JSON.stringify(n.data));
+  }
+  return session;
+}
+
+export function futureDate(days) {
+  return new Date(Date.now() + days * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+}

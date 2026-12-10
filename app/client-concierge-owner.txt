@@ -43,3 +43,78 @@ async function loadConciergeCard(gen) {
     if (again) setMsg(again, d.data.acceptBookings ? "Saved. Hotels nearby can send you rides." : "Saved. Concierge bookings are off.", true);
   };
 }
+
+// Rides: "Concierge requests" with Accept and Decline. The price is the estimate the concierge saw (locked on accept);
+// a trip with stops had no estimate, so the owner types the price. Unanswered requests expire after the reply window.
+function cbClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+function cbInboxItemHtml(q, roster) {
+  const trip = `<div class="sub">${esc(q.pickup)} → ${esc(q.dropoff)}</div>${q.stops.length ? `<div class="sub">Stops: ${q.stops.map((s) => esc(s)).join(" · ")}</div>` : ""}`;
+  const party = `${esc(q.guestName.split(" ")[0])} · ${esc(q.passengers)} pax · ${esc(q.bags)} bags${q.flight ? " · Flight " + esc(q.flight) : ""}${q.vehicleName ? " · " + esc(q.vehicleName) : ""}`;
+  const head = `<div class="row"><span class="title">${esc(q.when)}</span><span class="badges"><span class="badge cbx-tag">${esc(q.source)}</span></span></div>`;
+  if (q.status !== "sent") {
+    const what = q.status === "accepted" ? "Accepted · now in your rides" : q.status === "declined" ? "Declined" : q.status === "expired" ? "Expired · no reply in time" : q.status === "returned" ? "Sent back · requested driver busy" : q.label;
+    return `<div class="list-btn cbx-item done">${head}${trip}<div class="sub">${party}</div><div class="sub cbx-state">${esc(what)}${q.status === "accepted" && q.lockedCents != null ? " · " + esc(money(q.lockedCents)) : ""}</div></div>`;
+  }
+  const price = q.needsPrice
+    ? `<label class="full">Price for this trip $<input inputmode="decimal" data-cb-fare="${esc(q.id)}" autocomplete="off" placeholder="e.g. 125"></label><p class="sub">This trip has stops, so there was no automatic estimate. The price you enter is locked for the guest.</p>`
+    : `<div class="cbx-price">${esc(q.estimate)}</div><p class="sub">From your rate sheet. This price locks for the guest when you accept.</p>`;
+  const extra = typeof cbInboxDriverHtml === "function" ? cbInboxDriverHtml(q, roster) : "";
+  const pickDriver = !extra && roster ? `<label class="full">Driver<select data-cb-drv="${esc(q.id)}"><option value="">No driver yet</option>${roster.map((m) => `<option value="${esc(m.id)}">${esc(m.name || "Driver")}</option>`).join("")}</select></label>` : "";
+  return `<div class="list-btn pending-request card cbx-item" data-cb-id="${esc(q.id)}">
+    ${head}${trip}<div class="sub">${party}</div>
+    <p class="cbx-left">Reply within <b data-cb-left="${esc(q.secondsLeft)}">${cbClock(q.secondsLeft)}</b></p>
+    ${price}${extra}${pickDriver}
+    <label class="full">Reason if you decline (optional)<input maxlength="140" data-cb-reason="${esc(q.id)}" placeholder="e.g. Fully booked at that time"></label>
+    <div class="pend-actions"><button class="btn" type="button" data-cb-accept="${esc(q.id)}">Accept</button><button class="btn ghost" type="button" data-cb-decline="${esc(q.id)}">Decline</button></div>
+    <p class="err" data-cb-msg="${esc(q.id)}" role="alert"></p>
+  </div>`;
+}
+async function paintConciergeInbox(gen) {
+  const box = document.querySelector("#cb-inbox");
+  if (!box) return;
+  const r = await api("/api/concierge-inbox");
+  if (gen !== renderGen) return;
+  if (!r.data.ok || !(r.data.requests || []).length) { box.innerHTML = ""; return; }
+  const list = r.data.requests;
+  const roster = list.some((q) => q.status === "sent") && state.me && state.me.accountKind === "fleet" ? await loadApproveRoster() : null;
+  if (gen !== renderGen) return;
+  box.innerHTML = `<section class="cbx"><h2>Concierge requests${r.data.waiting ? ` (${r.data.waiting} waiting)` : ""}</h2>${list.map((q) => cbInboxItemHtml(q, roster)).join("")}</section>`;
+  const started = Date.now();
+  const tick = setInterval(() => {
+    if (gen !== renderGen || !document.body.contains(box)) { clearInterval(tick); return; }
+    let ended = false;
+    for (const el of box.querySelectorAll("[data-cb-left]")) {
+      const left = Number(el.dataset.cbLeft) - (Date.now() - started) / 1000;
+      el.textContent = cbClock(left);
+      if (left <= -1) ended = true;
+    }
+    if (ended) { clearInterval(tick); paintConciergeInbox(gen); }
+  }, 1000);
+  box.onclick = async (event) => {
+    const acc = event.target.closest("[data-cb-accept]");
+    const dec = event.target.closest("[data-cb-decline]");
+    const id = acc ? acc.dataset.cbAccept : dec ? dec.dataset.cbDecline : "";
+    if (!id) return;
+    const msg = box.querySelector(`[data-cb-msg="${id}"]`);
+    const body = {};
+    if (acc) {
+      const fare = box.querySelector(`[data-cb-fare="${id}"]`);
+      if (fare) body.fare = fare.value.trim();
+      const drv = box.querySelector(`[data-cb-drv="${id}"]`);
+      if (drv && drv.value) body.driverUserId = drv.value;
+      if (typeof cbInboxDriverBody === "function") Object.assign(body, cbInboxDriverBody(box, id));
+    } else {
+      const reason = box.querySelector(`[data-cb-reason="${id}"]`);
+      body.reason = reason ? reason.value.trim() : "";
+    }
+    (acc || dec).disabled = true;
+    const d = await api(`/api/concierge-inbox/${encodeURIComponent(id)}/${acc ? "accept" : "decline"}`, { method: "POST", body });
+    if (!d.data.ok) { (acc || dec).disabled = false; setMsg(msg, d.data.error || "Could not save.", false); return; }
+    clearInterval(tick);
+    if (acc) { state.ridesNotice = d.data.message || "Concierge ride accepted. It's in your rides with the price locked."; route(); return; }
+    paintConciergeInbox(gen);
+  };
+}

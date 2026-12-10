@@ -3273,7 +3273,8 @@ __name(cbCompanyOpen, "cbCompanyOpen");
 const CB_DEPS = {
   json, fail, isResponse, readJson, str, normEmail, readCookie, sha256Hex, safeEqual, randomToken, hashPassword, verifyPassword, dummyVerify,
   passwordProblem, loginLocked, noteFailure, clearFailures, PASSWORD_KDF, requireAdmin, writeAudit, authed, ownerOnly, routingProvider, limitHit,
-  cbCompanyOpen
+  cbCompanyOpen, todayIso, loadRateSheet, loadBookingSettings, fleetClassSet, offeredVehicles, readTrip, quoteTrip, bookingQuoteJson, inBackground,
+  pushToUser, companyTrial, trialBlocked, parseFare, scheduleDriverFor, autoRestoreClient, queueRideAlert, phonesMatch
 };
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
@@ -3314,6 +3315,15 @@ async function handleApi(request, env) {
     if (path === "/api/admin/concierge/settings" && (method === "GET" || method === "PUT")) return adminCbSettings(request, env, CB_DEPS);
     if (path === "/api/concierge-network" && method === "GET") return getCbNetwork(request, env, CB_DEPS);
     if (path === "/api/concierge-network" && method === "PUT") return putCbNetwork(request, env, CB_DEPS);
+    if (path === "/api/concierge/search" && method === "POST") return cbSearch(request, env, CB_DEPS);
+    if (path === "/api/concierge/requests" && method === "GET") return cbList(request, env, CB_DEPS);
+    if (path === "/api/concierge/requests" && method === "POST") return cbSend(request, env, CB_DEPS);
+    const cbReqMatch = /^\/api\/concierge\/requests\/([0-9a-f-]{36})(\/cancel)?$/.exec(path);
+    if (cbReqMatch && !cbReqMatch[2] && method === "GET") return cbGet(request, env, CB_DEPS, cbReqMatch[1]);
+    if (cbReqMatch && cbReqMatch[2] && method === "POST") return cbCancel(request, env, CB_DEPS, cbReqMatch[1]);
+    if (path === "/api/concierge-inbox" && method === "GET") return ownerInbox(request, env, CB_DEPS);
+    const cbInboxMatch = /^\/api\/concierge-inbox\/([0-9a-f-]{36})\/(accept|decline)$/.exec(path);
+    if (cbInboxMatch && method === "POST") return cbInboxMatch[2] === "accept" ? ownerAccept(request, env, CB_DEPS, cbInboxMatch[1]) : ownerDecline(request, env, CB_DEPS, cbInboxMatch[1]);
     if (path === "/api/admin/invites" && method === "POST") return adminInvite(request, env);
     if (path === "/api/admin/resets" && method === "POST") return adminReset(request, env);
     if (path === "/api/admin/promote-platform-admin" && method === "POST") return adminPromote(request, env);
@@ -7459,6 +7469,7 @@ function base64Bytes(b64) {
 }
 
 // src/shell.ts
+import { cbSearch, cbSend, cbList, cbGet, cbCancel, ownerInbox, ownerAccept, ownerDecline, runCbExpiry } from "./concierge-booking-api.js";
 import indexHtml from "./index.html";
 import appCss from "./app.css";
 import appJsMain from "./client-app.txt";
@@ -7788,6 +7799,7 @@ var index_default = {
   },
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runFlightChecks(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "flight checks", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "flight checks", name: error instanceof Error ? error.name : "Error" }))));
+    ctx.waitUntil(runCbExpiry(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "concierge expiry", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "concierge expiry", name: error instanceof Error ? error.name : "Error" }))));
     ctx.waitUntil(runPayPalChecks(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "paypal checks", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "paypal checks", name: error instanceof Error ? error.name : "Error" }))));
   }
 };

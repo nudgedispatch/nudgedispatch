@@ -2,6 +2,8 @@
 // Concierge booking (phase 1, Dec 10, 2026): journeys on a local Worker with a throwaway D1 and fake map points.
 // Concierge app at 360, 390 and 412px (phone) and 1024px (iPad / desk): sign in, Switch person.
 // Owner app at 360 and 412px: the "Accept concierge bookings" card in More.
+// Booking: New ride -> compare companies -> send -> reply countdown at every width; the owner's Rides inbox at 360 and
+// 412px with Accept; the concierge then sees "Accepted" with the price locked, and Today lists it.
 // Fails on any sideways scroll. Never touches a live system.
 // Usage: node scripts/e2e/concierge-journeys.mjs [outDir]   (env: CHROME_PATH)
 import assert from "node:assert/strict";
@@ -127,6 +129,88 @@ try {
       assert.equal(await page.$("#cb-terms"), null, "terms shown only until joined");
       await noSideScroll(page, `${width}px owner card on`); await shot("owner-2-card-on");
     }
+    await ctx.close();
+  }
+  // ---- Booking: the fleet prices from its own rate sheet ----
+  const rates = await call(worker, "/api/rate-sheet", { method: "PUT", session: ownerSession, body: { enabled: true, rateSheet: { vehicles: [{ name: "Sedan", seats: 3, base: "20", perMile: "3" }, { name: "SUV", seats: 6, base: "30", perMile: "4" }] } } });
+  assert.equal(rates.status, 200);
+  const login = await call(worker, "/api/concierge/login", { method: "POST", body: { email: "maya@avalon.example", password: CB_PASS } });
+  assert.equal(login.status, 200);
+  const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const sentIds = [];
+  for (const width of [360, 390, 412, 1024]) {
+    const ctx = await browser.newContext({ viewport: { width, height: width >= 1000 ? 768 : 800 }, deviceScaleFactor: 1, serviceWorkers: "block" });
+    await ctx.addCookies([{ name: "nudge_cb", value: login.cb.slice(login.cb.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => { if (m.type() === "error" && /Content Security Policy|Refused/.test(m.text())) errors.push(m.text()); });
+    const shot = shooter(page, width);
+    await page.goto(base + "/concierge/#/new", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#f #guestFirst", { timeout: 10000 });
+    assert.match(await page.inputValue("#pickup"), /Avalon Hotel/, "pickup starts as the hotel address");
+    await page.fill("#guestFirst", "Daniel");
+    await page.fill("#guestInitial", "R");
+    await page.fill("#dropoff", "ATL Airport Domestic Terminal");
+    await page.fill("#date", tomorrow);
+    await page.fill("#time", "14:30");
+    await page.selectOption("#bags", "2");
+    await page.click('#vtype [data-v="suv"]');
+    await page.click("#add-stop");
+    await page.click("[data-rm='0']");
+    await noSideScroll(page, `${width}px new ride`); await shot("cb-4-new-ride");
+    await page.click("#f button[type=submit]");
+    await page.waitForSelector("[data-send]", { timeout: 15000 });
+    assert.match(await page.textContent(".cb-co"), /Peachtree Black Car/);
+    assert.match(await page.textContent(".cb-co"), /\$\d/);
+    await noSideScroll(page, `${width}px companies`); await shot("cb-5-companies");
+    await page.click("[data-send]");
+    await page.waitForSelector("#left", { timeout: 10000 });
+    assert.match(await page.textContent("#left"), /^1[45]:\d\d$/);
+    sentIds.push(new URL(page.url()).hash.split("/").pop());
+    await noSideScroll(page, `${width}px sent`); await shot("cb-6-sent");
+    assert.deepEqual(errors, [], `${width}px booking page errors`);
+    await ctx.close();
+  }
+
+  // ---- Owner: Rides -> Concierge requests -> Accept ----
+  for (const width of [360, 412]) {
+    const ua = "Mozilla/5.0 (Linux; Android 16; SM-S931U) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block", userAgent: ua });
+    await ctx.addCookies([{ name: "nudge_session", value: ownerSession.cookie.slice(ownerSession.cookie.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const shot = shooter(page, width);
+    await page.goto(base + "/#/rides", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#cb-inbox [data-cb-accept]", { timeout: 10000 });
+    assert.match(await page.textContent("#cb-inbox"), /Concierge · Maya T\. · Avalon Hotel/);
+    await noSideScroll(page, `${width}px owner inbox`); await shot("owner-3-inbox");
+    if (width === 360) {
+      await page.click(`[data-cb-accept="${sentIds[0]}"]`);
+      await page.waitForSelector("#rides-notice", { timeout: 10000 });
+      assert.match(await page.textContent("#list"), /Concierge · Maya T\./, "the accepted ride shows its concierge tag");
+      await noSideScroll(page, `${width}px owner accepted`); await shot("owner-4-accepted");
+    }
+    assert.deepEqual(errors, [], `${width}px owner page errors`);
+    await ctx.close();
+  }
+
+  // ---- Concierge: accepted, price locked; Today groups ----
+  for (const width of [360, 1024]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block" });
+    await ctx.addCookies([{ name: "nudge_cb", value: login.cb.slice(login.cb.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    const shot = shooter(page, width);
+    await page.goto(base + "/concierge/#/request/" + sentIds[0], { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => /Accepted by/.test(document.querySelector("h1")?.textContent || ""), null, { timeout: 10000 });
+    assert.match(await page.textContent("#view"), /Price locked/);
+    await noSideScroll(page, `${width}px accepted`); await shot("cb-7-accepted");
+    await page.goto(base + "/concierge/#/today", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".cb-item", { timeout: 10000 });
+    assert.match(await page.textContent("#list"), /Confirmed \(1\)/);
+    assert.match(await page.textContent("#list"), /Waiting for a reply \(3\)/);
+    await noSideScroll(page, `${width}px today list`); await shot("cb-8-today");
     await ctx.close();
   }
   console.log("concierge-journeys: passed; screenshots in " + out);
