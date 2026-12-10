@@ -8,6 +8,7 @@
 // deps: functions from app/index.js (see CB_DEPS there), so this module stays free of the bundle's internals.
 
 import { CB_DEFAULTS, validateSettings, describeRule, shortName, fakePoint } from "./concierge.js";
+import { lookupPoint } from "./geocode.js";
 
 export const CB_COOKIE = "nudge_cb";
 export const CB_SESSION_MS = 30 * 24 * 60 * 60 * 1e3;
@@ -192,15 +193,14 @@ export async function cbSetup(request, env, deps) {
 }
 
 // ---- Map points ----
-// Google Geocoding (server key) when GOOGLE_MAPS_SERVER_KEY is set; a stable made-up point on localhost tests
+// Google Geocoding (server key), then the Iron Gate maps proxy fallback; a stable made-up point on localhost tests
 // (QUOTE_DEV_FAKE_ROUTE=1); otherwise none. Results are cached a week; at most 300 uncached lookups per bucket per day.
 export async function geocode(env, request, deps, address, bucket) {
   const text = String(address || "").replace(/\s+/g, " ").trim();
   if (text.length < 4) return null;
   const provider = deps.routingProvider(env, request);
   if (provider === "fake") return fakePoint(text, await deps.sha256Hex("geo|" + text.toLowerCase()));
-  if (provider !== "google") return null;
-  const key = new Request("https://geo-cache.nudgedispatch.invalid/v1/" + (await deps.sha256Hex(text.toLowerCase())));
+  const key = new Request("https://geo-cache.nudgedispatch.invalid/v2/" + (await deps.sha256Hex(text.toLowerCase())));
   const cache = typeof caches !== "undefined" ? caches.default : null;
   if (cache) {
     try {
@@ -212,20 +212,8 @@ export async function geocode(env, request, deps, address, bucket) {
     } catch { /* cache miss */ }
   }
   if (!(await deps.limitHit(env, "geo:" + bucket, 300, 24 * 60 * 60 * 1e3))) return null;
-  let point = null;
-  try {
-    const url = "https://maps.googleapis.com/maps/api/geocode/json?region=us&address=" + encodeURIComponent(text) + "&key=" + encodeURIComponent(env.GOOGLE_MAPS_SERVER_KEY);
-    const r = await fetch(url, { signal: AbortSignal.timeout(5e3) });
-    if (r.ok) {
-      const j = await r.json();
-      const loc = j && j.status === "OK" && j.results && j.results[0] && j.results[0].geometry && j.results[0].geometry.location;
-      if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) point = { lat: loc.lat, lng: loc.lng };
-      else console.log(JSON.stringify({ level: "warn", msg: "geocode", status: j && j.status }));
-    } else console.log(JSON.stringify({ level: "warn", msg: "geocode", status: r.status }));
-  } catch (error) {
-    console.log(JSON.stringify({ level: "warn", msg: "geocode", name: error instanceof Error ? error.name : "Error" }));
-    return null;
-  }
+  // Google Geocoding, then the Iron Gate maps proxy (autocomplete + details) when Google gives no point.
+  const point = (await lookupPoint(env, text, fetch, request)).point;
   if (cache) {
     try {
       await cache.put(key, new Response(JSON.stringify(point || {}), { headers: { "content-type": "application/json", "cache-control": "max-age=" + (point ? 604800 : 3600) } }));
