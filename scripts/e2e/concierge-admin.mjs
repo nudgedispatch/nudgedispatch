@@ -22,10 +22,11 @@ const PASS = "cad-e2e-owner-pass";
 const BOSS = "boss@cad.example";
 
 const mails = [];
+const mockMode = { testSender: false };
 const mock = createServer((req, res) => {
   let body = "";
   req.on("data", (c) => { body += c; });
-  req.on("end", () => { mails.push(JSON.parse(body || "{}")); res.setHeader("content-type", "application/json"); res.end('{"id":"x"}'); });
+  req.on("end", () => { mails.push(JSON.parse(body || "{}")); res.setHeader("content-type", "application/json"); if (mockMode.testSender) { res.statusCode = 403; return res.end("{}"); } res.end('{"id":"x"}'); });
 });
 await new Promise((r) => mock.listen(0, "127.0.0.1", r));
 const persistTo = mkdtempSync(join(tmpdir(), "nudge-cad-e2e-"));
@@ -39,7 +40,7 @@ try {
   });
   worker = await unstable_dev("app/index.js", {
     config: join(root, "wrangler.toml"), local: true, persist: true, persistTo, logLevel: "error",
-    vars: { ADMIN_TOKEN: ADMIN, SMS_MODE: "off", FLIGHT_DATA_PROVIDER: "off", QUOTE_DEV_FAKE_ROUTE: "1", PLATFORM_ADMIN_EMAILS: BOSS, RESEND_API_KEY: "e2e-resend-key", CB_RESEND_TEST: "http://127.0.0.1:" + mock.address().port, CANCEL_NOTIFY_FROM: "Nudge <invites@cad.example>" },
+    vars: { ADMIN_TOKEN: ADMIN, SMS_MODE: "off", FLIGHT_DATA_PROVIDER: "off", QUOTE_DEV_FAKE_ROUTE: "1", PLATFORM_ADMIN_EMAILS: BOSS, RESEND_API_KEY: "e2e-resend-key", CB_RESEND_TEST: "http://127.0.0.1:" + mock.address().port, CANCEL_NOTIFY_FROM: "Nudge Dispatch <onboarding@resend.dev>" },
     experimental: { disableExperimentalWarning: true, watch: false, forceLocal: true },
   });
   const base = `http://${worker.address}:${worker.port}`;
@@ -121,15 +122,14 @@ try {
     await page.fill("#cad-first", "Jesse");
     await page.fill("#cad-initial", "b");
     await page.fill("#cad-email", `${emailBase}@avalon.example`);
-    assert.equal(await page.isChecked("#cad-send"), true);
+    assert.equal(await page.$("#cad-send"), null, "email checkbox hidden on the test sender");
     await page.click("#cad-invite button[type=submit]");
-    await page.waitForSelector(".cad-person .cad-url", { timeout: 15000 });
-    const link = await page.inputValue(".cad-person .cad-url");
+    await page.waitForSelector("#cad-invite-link:not([hidden]) .cad-url", { timeout: 15000 });
+    const link = await page.inputValue("#cad-invite-link .cad-url");
     assert.match(link, /\/concierge\/#\/setup\/[A-Za-z0-9_-]{43}$/);
-    assert.match(await page.textContent(".cad-person"), /Emailed\./);
+    assert.match(await page.textContent("#cad-invite-link"), /Email isn.t set up yet, copy or share this link/);
     assert.match(await page.textContent(".cad-person"), /Invited/);
-    assert.equal(mails.at(-1).to[0], `${emailBase}@avalon.example`);
-    assert.ok(mails.at(-1).text.includes(link));
+    assert.equal(mails.length, 0, "test sender: nothing sent");
     await page.click("[data-cad-copy]");
     await page.waitForFunction(() => /Link copied/.test(document.querySelector("[data-cad-linkmsg]")?.textContent || ""), null, { timeout: 5000 });
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link, "clipboard holds the link");
@@ -157,16 +157,17 @@ try {
     await page.fill("#cad-first", "Pat");
     await page.fill("#cad-initial", "Q");
     await page.fill("#cad-email", `${emailBase}-pat@avalon.example`);
-    await page.uncheck("#cad-send");
-    const before = mails.length;
+        const before = mails.length;
     await page.click("#cad-invite button[type=submit]");
-    await page.waitForSelector('.cad-person:has-text("Pat Q.") .cad-url', { timeout: 15000 });
+    await page.waitForSelector('#cad-people .cad-person:has-text("Pat Q.")', { timeout: 15000 });
+    await page.waitForFunction(() => /Invite for Pat Q\./.test(document.querySelector("#cad-invite-link")?.textContent || ""), null, { timeout: 15000 }).catch(async (e) => { console.log("DEBUG panel:", await page.textContent("#cad-invite-link"), "| msg:", await page.textContent("#cad-invite-msg"), "| people:", await page.textContent("#cad-people")); throw e; });
     assert.equal(mails.length, before, "unchecked: nothing emailed");
     const pat = page.locator('.cad-person:has-text("Pat Q.")');
-    const firstLink = await pat.locator(".cad-url").inputValue();
+    const firstLink = await page.inputValue("#cad-invite-link .cad-url");
+    assert.match(firstLink, /\/concierge\/#\/setup\/[A-Za-z0-9_-]{43}$/);
     await pat.locator("[data-cad-invite]").click();
-    await page.waitForFunction((l) => document.querySelector('.cad-person [data-cad-link]:not([hidden]) .cad-url') && [...document.querySelectorAll(".cad-person .cad-url")].some((e) => e.value && e.value !== l), firstLink, { timeout: 15000 });
-    assert.notEqual(await pat.locator(".cad-url").inputValue(), firstLink, "new link replaces the old one");
+    await page.waitForFunction((l) => { const e = document.querySelector("#cad-invite-link .cad-url"); return e && e.value && e.value !== l; }, firstLink, { timeout: 15000 });
+    assert.match(await page.textContent("#cad-invite-link"), /New link for Pat Q\./);
     await pat.locator("[data-cad-cancel]").click();
     await page.waitForFunction(() => !/Pat Q\./.test(document.querySelector("#cad-people")?.textContent || ""), null, { timeout: 15000 });
 
@@ -187,6 +188,72 @@ try {
     await noSide(`${width}px list again`);
     assert.deepEqual(errors, [], `${width}px page errors`);
     assert.deepEqual(csp, [], `${width}px CSP errors`);
+    await ctx.close();
+  }
+
+
+  // ---- Prod-like: Resend's test sender (what prod uses) and Resend answering 403. Link must still appear, plus a clear note. ----
+  {
+    const width = 412;
+    mockMode.testSender = true;
+    const login = await worker.fetch("http://127.0.0.1/api/login", { method: "POST", headers: { "x-nudge-client": "1", "content-type": "application/json" }, body: JSON.stringify({ email: BOSS, password: PASS }) });
+    const cookie = (login.headers.getSetCookie().map((l) => l.split(";")[0]).find((p) => p.startsWith("nudge_session=")) || "").slice("nudge_session=".length);
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, serviceWorkers: "block", userAgent: ua, hasTouch: true, permissions: ["clipboard-read", "clipboard-write"] });
+    await ctx.addCookies([{ name: "nudge_session", value: cookie, url: base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const net = [];
+    page.on("response", (r) => { if (r.url().includes("/api/concierge-admin/")) net.push(r.request().method() + " " + new URL(r.url()).pathname.replace(/[0-9a-f-]{36}/g, "<id>") + " " + r.status()); });
+    await page.goto(base + "/#/concierge-admin", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".cad-hotel", { timeout: 15000 });
+    await page.click(".cad-hotel");
+    await page.waitForSelector("#cad-invite", { timeout: 15000 });
+    // Email option is hidden because the sender is the test sender: the link is the way to share it.
+    assert.equal(await page.$("#cad-send"), null, "no email checkbox on the test sender");
+    const hotelUrl = page.url();
+    const before = mails.length;
+    await page.fill("#cad-first", "Jesse");
+    await page.fill("#cad-initial", "B");
+    await page.fill("#cad-email", "jesse-prod@avalon.example");
+    await page.click("#cad-invite button[type=submit]");
+    await page.waitForSelector("#cad-invite-link:not([hidden]) .cad-url", { timeout: 15000 });
+    const link = await page.inputValue("#cad-invite-link .cad-url");
+    assert.match(link, /\/concierge\/#\/setup\/[A-Za-z0-9_-]{43}$/, "link shown after invite");
+    assert.equal(mails.length, before, "test sender: nothing sent to Resend");
+    assert.equal(await page.locator("#cad-people .cad-person").count() >= 1, true, "invited person listed");
+    assert.match(await page.textContent("#cad-people"), /Jesse B\./);
+    assert.match(await page.textContent("#cad-people"), /Invited/);
+    assert.ok(await page.locator('#cad-people .cad-person:has-text("Jesse B.") [data-cad-invite]').count() >= 1, "New link button on the invited person");
+    await page.screenshot({ path: join(out, "prod-like-412-1-invite-link.png"), fullPage: true });
+
+    // Retry with the same email: the error offers New link and Show.
+    await page.fill("#cad-first", "Jesse");
+    await page.fill("#cad-initial", "B");
+    await page.fill("#cad-email", "jesse-prod@avalon.example");
+    await page.click("#cad-invite button[type=submit]");
+    await page.waitForSelector("#cad-dup:not([hidden]) [data-cad-dup-new]", { timeout: 15000 });
+    assert.match(await page.textContent("#cad-invite-msg"), /already exists/);
+    await page.screenshot({ path: join(out, "prod-like-412-2-duplicate.png"), fullPage: true });
+    const old = link;
+    await page.click("#cad-dup [data-cad-dup-new]");
+    await page.waitForFunction((l) => { const e = document.querySelector("#cad-invite-link .cad-url"); return e && e.value && e.value !== l && !document.querySelector("#cad-dup:not([hidden])"); }, old, { timeout: 15000 });
+    await page.screenshot({ path: join(out, "prod-like-412-3-new-link.png"), fullPage: true });
+
+    // New link from the person's card.
+    const cur = await page.inputValue("#cad-invite-link .cad-url");
+    await page.click('#cad-people .cad-person:has-text("Jesse B.") [data-cad-invite]');
+    await page.waitForFunction((l) => { const e = document.querySelector("#cad-invite-link .cad-url"); return e && e.value && e.value !== l; }, cur, { timeout: 15000 });
+    // The new link works on the concierge side.
+    const fresh = await page.inputValue("#cad-invite-link .cad-url");
+    const cb = await (await browser.newContext({ viewport: { width, height: 800 }, serviceWorkers: "block" })).newPage();
+    await cb.goto(fresh.replace(/^https?:\/\/[^/]+/, base), { waitUntil: "domcontentloaded" });
+    await cb.waitForSelector("#password", { timeout: 15000 });
+    await cb.context().close();
+    const w = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }));
+    assert.ok(w.doc <= w.win + 1, "prod-like sideways scroll");
+    assert.deepEqual(errors, [], "prod-like page errors " + hotelUrl.length);
+    console.log("prod-like network: " + net.join(", "));
     await ctx.close();
   }
 

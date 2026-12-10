@@ -738,3 +738,7 @@ a.btn.mt-8 { margin-top: 8px; }
 .settings-logo { width: 72px; height: 72px; object-fit: contain; background: #fff; border-radius: 8px; }
 .mt-12 { margin-top: 12px; }
 .m-0 { margin: 0; }
+.cad-who:empty { display: none; }
+.cad-who { font-weight: 700; color: var(--text); }
+.cad-flash { outline: 2px solid var(--teal); }
+.cad-dup .pend-actions { margin-top: 8px; }
