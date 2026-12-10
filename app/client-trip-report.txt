@@ -1,0 +1,261 @@
+// ---------- Trip report and driver hours (migration 0025, app/trip-report-api.js) ----------
+// Appended to /app.js. Uses api, esc, shell, setTabs, state, renderGen, isOwnerView from client-app.txt.
+const TR_LABEL = { on_duty: "On duty", driving: "Driving", on_break: "On break", off_duty: "Off duty" };
+const TR_KIND = { assigned: "Assigned", completed: "Completed", cancelled: "Cancelled", scheduled: "Scheduled" };
+const trFilters = { preset: "7", from: "", to: "", driver: "", vehicle: "", plate: "" };
+
+function trToday() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+function trAddDays(ymd, n) {
+  const p = ymd.split("-").map(Number);
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)).toISOString().slice(0, 10);
+}
+function trHours(ms) {
+  const m = Math.round((Number(ms) || 0) / 60000);
+  const h = Math.floor(m / 60);
+  return h ? h + "h " + String(m % 60).padStart(2, "0") + "m" : m + "m";
+}
+function trMin(m) {
+  return m == null ? "" : trHours(m * 60000);
+}
+function trTime(ms) {
+  return ms == null ? "" : new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+}
+function trDay(ymd) {
+  const p = ymd.split("-").map(Number);
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2], 12)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+}
+
+function dutyBoxHtml(s) {
+  if (!s || !s.ok) return `<section class="card tr-duty" id="duty-box"><h2>Hours</h2><p class="sub">${esc((s && s.error) || "Hours are not available right now.")}</p></section>`;
+  if (s.schemaMissing) return `<section class="card tr-duty" id="duty-box"><h2>Hours</h2><p class="sub">Hours need a database update first.</p></section>`;
+  const btn = (st) => `<button type="button" class="btn ${s.recorded && s.status === st ? "" : "ghost"}" data-duty="${st}">${TR_LABEL[st]}</button>`;
+  const now = s.recorded ? TR_LABEL[s.status] : "Off duty (not logged yet)";
+  return `<section class="card tr-duty" id="duty-box">
+    <div class="row"><h2>Hours</h2><span class="badge">${esc(trHours(s.totals.total))} today</span></div>
+    <p class="tr-now">${esc(now)}</p>
+    <p class="sub">${s.open ? "Today is still open. Tap Off duty to close the day." : s.recorded ? "On duty " + esc(trHours(s.totals.on_duty)) + " · Driving " + esc(trHours(s.totals.driving)) + " · Break " + esc(trHours(s.totals.on_break)) : "Tap a status when you start. These taps are your daily time record."}</p>
+    <div class="tr-duty-grid">${btn("on_duty")}${btn("driving")}${btn("on_break")}${btn("off_duty")}</div>
+    <p class="sub">Only recorded while the app is open. Starting a ride (On my way, Picked up) sets Driving for you.</p>
+    <p class="err" id="duty-err"></p>
+  </section>`;
+}
+
+function bindDuty(box, onChange) {
+  box.querySelectorAll("[data-duty]").forEach((b) => {
+    b.onclick = async () => {
+      box.querySelectorAll("[data-duty]").forEach((x) => { x.disabled = true; });
+      const r = await api("/api/duty", { method: "POST", body: { status: b.dataset.duty, clientAt: new Date().toISOString() } });
+      if (!r.data.ok) {
+        box.querySelectorAll("[data-duty]").forEach((x) => { x.disabled = false; });
+        const err = box.querySelector("#duty-err");
+        if (err) err.textContent = r.data.error || "Could not save.";
+        return;
+      }
+      onChange(r.data);
+    };
+  });
+}
+
+async function paintDutyInto(slot, gen) {
+  const r = await api("/api/duty");
+  if (gen !== renderGen || !slot.isConnected) return;
+  slot.innerHTML = dutyBoxHtml(r.data);
+  const box = slot.querySelector("#duty-box");
+  if (box && r.data.ok && !r.data.schemaMissing) bindDuty(box, (data) => { slot.innerHTML = dutyBoxHtml(data); const b = slot.querySelector("#duty-box"); if (b) bindDuty(b, () => paintDutyInto(slot, gen)); });
+}
+
+// Driver home: the duty box plus a link to the driver's own trip report.
+async function paintDutyTop(gen) {
+  const slot = document.querySelector("#duty-top");
+  if (!slot) return;
+  slot.innerHTML = '<div id="duty-slot"></div><a class="btn ghost full" href="#/trips">My trips and hours</a>';
+  await paintDutyInto(slot.querySelector("#duty-slot"), gen);
+}
+
+function trStopsHtml(t) {
+  const items = [`<li><span>Pickup</span> ${esc(t.pickup || "-")}</li>`]
+    .concat(t.stops.map((s, i) => `<li><span>Stop ${t.stops.length > 1 ? i + 1 : ""}</span> ${esc(s)}</li>`))
+    .concat([`<li><span>Drop-off</span> ${esc(t.dropoff || "-")}</li>`]);
+  return `<ol class="tr-route">${items.join("")}</ol>`;
+}
+
+function trTripHtml(t, owner) {
+  const label = TR_KIND[t.kind] || t.kind;
+  const steps = t.stages.map((s) => esc(s.stage) + " " + esc(trTime(s.at))).join(" · ");
+  const stopLog = t.stopLog.filter((e) => e.kind !== "stop").map((e) => esc(e.kind === "arrived" ? "Arrived" : "Departed") + " " + esc(e.address) + " " + esc(trTime(e.at))).join("<br>");
+  const dwell = t.stopDwell.map((x) => esc(x.address) + " " + esc(trMin(x.minutes))).join(" · ");
+  const metrics = [t.waitMin != null ? "Wait " + trMin(t.waitMin) : "", t.tripMin != null ? "Trip " + trMin(t.tripMin) : "", t.totalMin != null ? "Total " + trMin(t.totalMin) : "", t.billedHours != null ? "Billed " + t.billedHours + " h" : ""].filter(Boolean).map(esc).join(" · ");
+  const who = [t.driver, t.vehicle, t.plate ? "plate " + t.plate : ""].filter(Boolean).join(" · ");
+  const hist = t.history.map((h) => esc(TR_KIND[h.kind] || h.kind) + (h.at ? " " + esc(trTime(h.at)) : "")).join(" → ");
+  return `<article class="card tr-trip">
+    <div class="row"><b>${esc(trDay(t.serviceDate))} ${esc((t.scheduledTime.split(" ")[1]) || "")}</b><span class="badge ${esc(t.kind)}">${esc(label)}</span></div>
+    <p class="sub">${esc(t.passenger || "Passenger")}${who ? " · " + esc(who) : ""}${t.tripType ? " · " + esc(t.tripType) : ""}</p>
+    ${trStopsHtml(t)}
+    ${steps ? `<p class="sub">${steps}</p>` : ""}
+    ${metrics ? `<p class="sub"><b>${metrics}</b></p>` : ""}
+    ${stopLog ? `<p class="sub">${stopLog}</p>` : ""}
+    ${dwell ? `<p class="sub">Time at stops: ${dwell}</p>` : ""}
+    ${owner && t.fareCents != null ? `<p class="sub">Fare $${esc((t.fareCents / 100).toFixed(2))}</p>` : ""}
+    <p class="sub tr-meta">${t.kept ? "Kept record: " + hist : "Live ride, not in the kept record yet."}</p>
+  </article>`;
+}
+
+function trPersonHtml(p) {
+  const days = p.days.map((d) => `<details class="tr-day"><summary><span>${esc(trDay(d.date))}</span><span>${esc(trHours(d.totals.total))}${d.open ? ' <em class="tr-open">open</em>' : ""}</span></summary>
+    ${d.periods.map((x) => `<p class="sub">${esc(x.label)} ${esc(trTime(x.start))} to ${esc(x.running ? "now" : x.throughMidnight ? "midnight (still open)" : trTime(x.end))} · ${esc(trHours(x.ms))}</p>`).join("") || '<p class="sub">No duty periods.</p>'}
+    ${d.events.filter((e) => e.reason).map((e) => `<p class="sub">Correction ${esc(trTime(e.at))}: ${esc(e.label)}. ${esc(e.reason)}</p>`).join("")}
+  </details>`).join("");
+  return `<section class="card tr-person">
+    <div class="row"><b>${esc(p.name)}</b><span class="badge">${esc(trHours(p.totals.total))}</span></div>
+    <p class="sub">${esc([p.vehicle, p.plate ? "plate " + p.plate : ""].filter(Boolean).join(" · ") || "No vehicle on file")}</p>
+    <p class="sub">On duty ${esc(trHours(p.totals.on_duty))} · Driving ${esc(trHours(p.totals.driving))} · Break ${esc(trHours(p.totals.on_break))}${p.openDays ? " · " + p.openDays + " open day" + (p.openDays === 1 ? "" : "s") : ""}</p>
+    ${days || '<p class="sub">No hours logged in this range.</p>'}
+  </section>`;
+}
+
+function trQuery() {
+  const today = trToday();
+  let from = trFilters.from;
+  let to = trFilters.to;
+  if (trFilters.preset !== "custom") {
+    const n = trFilters.preset === "today" ? 0 : Number(trFilters.preset) - 1;
+    from = trAddDays(today, -n);
+    to = today;
+  }
+  const q = new URLSearchParams({ from, to });
+  if (trFilters.driver) q.set("driver", trFilters.driver);
+  if (trFilters.vehicle) q.set("vehicle", trFilters.vehicle);
+  if (trFilters.plate) q.set("plate", trFilters.plate);
+  return { q, from, to };
+}
+
+async function trDownload(format, button, errBox) {
+  const { from, to } = trQuery();
+  button.disabled = true;
+  errBox.textContent = "";
+  try {
+    const response = await fetch("/api/trip-report/export", {
+      method: "POST", credentials: "same-origin",
+      headers: { "X-Nudge-Client": "1", "Content-Type": "application/json", "X-CSRF-Token": state.me.csrf },
+      body: JSON.stringify({ format, from, to, driver: trFilters.driver, vehicle: trFilters.vehicle, plate: trFilters.plate }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      errBox.textContent = data.error || "Could not build the file.";
+      return;
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const name = (/filename="([^"]+)"/.exec(disposition) || [])[1] || "trip-report." + format;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+  } catch {
+    errBox.textContent = "No connection. Check your signal and try again.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function renderTripReport(gen) {
+  setTabs(true);
+  const owner = isOwnerView();
+  shell(`<h1>Trip report</h1>
+    <p class="note">${owner ? "Hours and trips for your company" : "Your hours and trips"}, last 90 days. Times are Eastern (ET). Records are kept; this view shows the latest 90 days.</p>
+    ${owner ? "" : '<a class="btn ghost full" href="#/rides">Back to rides</a>'}
+    <div id="duty-slot"></div>
+    <section class="card tr-filters">
+      <div class="tr-chips" role="group" aria-label="Range">
+        ${[["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"]].map(([v, l]) => `<button type="button" class="btn ${trFilters.preset === v ? "" : "ghost"}" data-preset="${v}">${l}</button>`).join("")}
+      </div>
+      <div class="tr-dates"><label>From<input type="date" id="tr-from"></label><label>To<input type="date" id="tr-to"></label></div>
+      <div id="tr-driver-wrap"></div>
+      <details class="tr-more"><summary>More filters</summary>
+        <label>Vehicle<input id="tr-vehicle" maxlength="40" placeholder="Optional, exact match" autocomplete="off"></label>
+        <label>Plate<input id="tr-plate" maxlength="12" placeholder="Optional, exact match" autocomplete="off"></label>
+      </details>
+      <button class="btn full" type="button" id="tr-go">Show</button>
+    </section>
+    <div id="tr-out" class="muted">Loading…</div>`);
+  paintDutyInto(document.querySelector("#duty-slot"), gen);
+  const out = document.querySelector("#tr-out");
+  const set = (id, v) => { const el = document.querySelector(id); if (el) el.value = v; };
+  set("#tr-vehicle", trFilters.vehicle);
+  set("#tr-plate", trFilters.plate);
+  async function load() {
+    out.className = "muted";
+    out.textContent = "Loading…";
+    const { q, from, to } = trQuery();
+    set("#tr-from", from);
+    set("#tr-to", to);
+    const r = await api("/api/trip-report?" + q.toString());
+    if (gen !== renderGen) return;
+    if (!r.data.ok) { out.textContent = r.data.error || "Could not load the report."; return; }
+    const d = r.data;
+    const wrap = document.querySelector("#tr-driver-wrap");
+    if (owner && wrap && !wrap.innerHTML) {
+      wrap.innerHTML = `<label>Driver<select id="tr-driver"><option value="">All drivers</option>${d.drivers.map((x) => `<option value="${esc(x.userId)}">${esc(x.name)}</option>`).join("")}</select></label>`;
+      set("#tr-driver", trFilters.driver);
+    }
+    out.className = "";
+    const t = d.totals;
+    const hoursTotal = d.people.reduce((n, p) => n + p.totals.total, 0);
+    out.innerHTML = `${d.window.clamped ? `<p class="note">Showing ${esc(d.window.from)} to ${esc(d.window.to)}. The report covers the last ${esc(d.window.windowDays)} days.</p>` : ""}
+      ${d.schemaMissing ? '<p class="note">Kept records need a database update. Showing live rides only.</p>' : ""}
+      <section class="card tr-sum"><div class="row"><b>${esc(t.trips)} trip${t.trips === 1 ? "" : "s"}</b><span class="badge">${esc(trHours(hoursTotal))} on the clock</span></div>
+        <p class="sub">${esc(t.completed)} completed · ${esc(t.cancelled)} cancelled · ${esc(t.stops)} stop${t.stops === 1 ? "" : "s"} · wait ${esc(trMin(t.waitMin) || "0m")}</p></section>
+      <h2>Hours</h2>${d.people.map(trPersonHtml).join("") || '<p class="sub">No hours in this range.</p>'}
+      <h2>Trips</h2>${d.trips.map((x) => trTripHtml(x, owner)).join("") || '<p class="sub">No trips in this range.</p>'}
+      ${owner ? `<section class="card" id="tr-export"><h2>Export</h2>
+        <p class="sub">Download this range (with the driver and vehicle filters). Both files carry a SHA-256 checksum and the record-check result.</p>
+        <div class="export-actions"><button class="btn ghost" type="button" id="tr-csv">CSV</button><button class="btn ghost" type="button" id="tr-html">Printable HTML</button></div>
+        <p class="sub">Open the HTML file and use Print, then Save as PDF.</p>
+        <button class="btn ghost full" type="button" id="tr-verify">Check records</button><p class="sub" id="tr-chain"></p><p class="err" id="tr-err"></p></section>
+        ${d.drivers.length ? `<section class="card" id="tr-fix"><h2>Add a correction</h2><p class="sub">Adds a new line with your reason. It never changes or deletes an earlier tap.</p>
+          <label>Driver<select id="fix-driver">${d.drivers.map((x) => `<option value="${esc(x.userId)}">${esc(x.name)}</option>`).join("")}</select></label>
+          <label>Status<select id="fix-status">${Object.keys(TR_LABEL).map((k) => `<option value="${k}">${TR_LABEL[k]}</option>`).join("")}</select></label>
+          <label>Reason<textarea id="fix-reason" maxlength="500" placeholder="Why this line is being added"></textarea></label>
+          <button class="btn ghost full" type="button" id="fix-go">Add correction</button><p class="err" id="fix-err"></p></section>` : ""}` : ""}`;
+    if (!owner) return;
+    const err = out.querySelector("#tr-err");
+    out.querySelector("#tr-csv").onclick = (e) => trDownload("csv", e.currentTarget, err);
+    out.querySelector("#tr-html").onclick = (e) => trDownload("html", e.currentTarget, err);
+    out.querySelector("#tr-verify").onclick = async () => {
+      const v = await api("/api/trip-report?" + q.toString() + "&verify=1");
+      const box = out.querySelector("#tr-chain");
+      if (!v.data.ok) { box.textContent = v.data.error || "Could not check."; return; }
+      const c = v.data.chain;
+      box.textContent = !c ? "Records need a database update first." : c.duty.ok && c.trips.ok ? "Records intact (" + c.duty.checked + " hours entries, " + c.trips.checked + " trip records)." : "Records FAILED the check. Do not treat these files as intact.";
+    };
+    const fix = out.querySelector("#fix-go");
+    if (fix) fix.onclick = async () => {
+      const ferr = out.querySelector("#fix-err");
+      const reason = out.querySelector("#fix-reason").value.trim();
+      if (!reason) { ferr.textContent = "Enter a reason."; return; }
+      const res = await api("/api/duty/correct", { method: "POST", body: { userId: out.querySelector("#fix-driver").value, status: out.querySelector("#fix-status").value, reason } });
+      if (!res.data.ok) { ferr.textContent = res.data.error || "Could not add the correction."; return; }
+      load();
+    };
+  }
+  document.querySelectorAll("[data-preset]").forEach((b) => {
+    b.onclick = () => { trFilters.preset = b.dataset.preset; renderTripReport(gen); };
+  });
+  document.querySelector("#tr-go").onclick = () => {
+    const from = document.querySelector("#tr-from").value;
+    const to = document.querySelector("#tr-to").value;
+    const q = trQuery();
+    if (from !== q.from || to !== q.to) { trFilters.preset = "custom"; trFilters.from = from; trFilters.to = to; }
+    const drv = document.querySelector("#tr-driver");
+    trFilters.driver = drv ? drv.value : "";
+    trFilters.vehicle = document.querySelector("#tr-vehicle").value.trim();
+    trFilters.plate = document.querySelector("#tr-plate").value.trim();
+    load();
+  };
+  await load();
+}

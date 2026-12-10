@@ -3051,6 +3051,12 @@ async function handleApi(request, env) {
     const tripLog = /^\/api\/rides\/([0-9a-f-]{36})\/trip-log$/.exec(path);
     if (tripLog && method === "GET") return getTripLog(request, env, DOCS_DEPS, tripLog[1]);
     if (tripLog && method === "POST") return postTripLog(request, env, DOCS_DEPS, tripLog[1]);
+    // Owner trip report with driver hours (migration 0025). See app/trip-report-api.js.
+    if (path === "/api/trip-report" && method === "GET") return tripReport(request, env, DOCS_DEPS);
+    if (path === "/api/trip-report/export" && method === "POST") return tripReportExport(request, env, DOCS_DEPS);
+    if (path === "/api/duty" && method === "GET") return dutyMine(request, env, DOCS_DEPS);
+    if (path === "/api/duty" && method === "POST") return dutyTap(request, env, DOCS_DEPS);
+    if (path === "/api/duty/correct" && method === "POST") return dutyCorrect(request, env, DOCS_DEPS);
     if (path === "/api/platform/accounts" && method === "GET") return platformAccounts(request, env);
     if (path === "/api/platform/invites" && method === "POST") return platformInvite(request, env);
     if (path === "/api/platform/resets" && method === "POST") return platformReset(request, env);
@@ -5417,6 +5423,7 @@ async function setRideStatus(request, env, id, status) {
   if (existing.status === "completed") return fail(409, "A completed ride stays on the books. Change the payment status if you need to.");
   const now = Date.now();
   await env.DB.prepare("UPDATE rides SET status = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(status, now, user.companyId, id).run();
+  if (status === "cancelled" && existing.status !== "cancelled") await snapshotRide(env, user, id, "cancelled");
   if (status === "cancelled" && existing.status !== "cancelled" && existing.driver_user_id) queueRideAlert(request, env, user, id, existing.driver_user_id, "cancelled");
   const row = await ownedRide(env, user, id);
   return json({ ok: true, ride: row ? rideJson(row, user.role) : null });
@@ -5495,6 +5502,8 @@ async function applyProgress(env, user, existing, step, from, undo) {
   // Trip report: Picked up logs the pickup (and pre-entered stops), Dropped off logs the drop-off,
   // undo appends a correction. Never fails the step.
   await logProgress(env, user, existing, step, undo);
+  // Trip report (migration 0025): driving time starts at En route / Picked up; Completed writes the trip record.
+  await recordRideStep(env, user, existing, step, undo);
   const row = await ownedRide(env, user, existing.id);
   if (!undo && step === "Arrived" && row) {
     try {
@@ -6741,6 +6750,8 @@ async function notifyRideDriver(env, companyId, rideId, driverId, kind) {
 }
 __name(notifyRideDriver, "notifyRideDriver");
 function queueRideAlert(request, env, user, rideId, driverId, kind) {
+  // Trip report (migration 0025): every assignment also writes a point-in-time trip record, even when push is off.
+  if (kind === "assigned" && driverId && user) inBackground(request, () => snapshotRide(env, user, rideId, "assigned"));
   if (!driverId || !user || !vapidConfigured(env)) return null;
   if (driverId === user.userId) return null;
   return inBackground(request, () => notifyRideDriver(env, user.companyId, rideId, driverId, kind));
@@ -6827,7 +6838,8 @@ function base64Bytes(b64) {
 // src/shell.ts
 import indexHtml from "./index.html";
 import appCss from "./app.css";
-import appJs from "./client-app.txt";
+import appJsMain from "./client-app.txt";
+import tripReportJs from "./client-trip-report.txt";
 import signupHtml from "./signup.html";
 import signupJs from "./client-signup.txt";
 import swJs from "./client-sw.txt";
@@ -6881,6 +6893,7 @@ import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";
 import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS_PRICE_MESSAGE } from "./stops.js";
+import { snapshotRide, recordRideStep, tripReport, tripReportExport, dutyMine, dutyTap, dutyCorrect } from "./trip-report-api.js";
 import { driverAssignBlock, myDocs, uploadMyDoc, docFile, ownerDocs, ownerDocsBadge, reviewDoc, setDocsRequired, platformDocs, platformCompanyDocs, platformDocFile, platformDocAudit, getTripLog, postTripLog, platformTripLog, logProgress } from "./driver-docs-api.js";
 import { flightProvider, fetchFlightSnapshot, flightAlerts, flightRules, normalizeFlight, shouldWatch } from "./flight-alerts.js";
 var CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -6888,6 +6901,8 @@ var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cl
 // The booking script is the page script plus the canvas painter that keeps filled buttons and chips
 // from being recolored by Samsung Internet "dark sites" (see client-book-canvas.txt).
 const bookJs = bookJsMain + "\n;\n" + bookCanvasJs;
+// The page script plus the trip report screens (client-trip-report.txt), served together as /app.js.
+const appJs = appJsMain + "\n;\n" + tripReportJs;
 var FILES = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },

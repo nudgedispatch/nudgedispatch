@@ -225,6 +225,24 @@ body.bookpage .brand .cosite { display: block; margin-top: 1px; color: var(--boo
 .trial-paused { color: var(--muted); margin: 10px 0 4px; }
 .export-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .export-actions .btn { text-align: center; text-decoration: none; display: block; }
+
+/* Trip report and driver hours */
+.tr-duty-grid, .tr-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.tr-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tr-chips .btn { padding: 10px 4px; font-size: 15px; min-height: 46px; text-align: center; }
+.tr-duty-grid .btn { padding: 12px 6px; text-align: center; }
+.tr-now { font-size: 22px; font-weight: 800; margin: 2px 0 4px; }
+.tr-dates { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.tr-dates label { min-width: 0; }
+.tr-dates input { padding: 10px 6px; font-size: 15px; min-width: 0; max-width: 100%; }
+.tr-more summary { margin-top: 12px; color: var(--teal-2); min-height: 44px; display: flex; align-items: center; }
+.tr-route { list-style: none; margin: 8px 0; padding: 0; }
+.tr-route li { padding: 6px 0 6px 10px; border-left: 2px solid var(--line); font-size: 15px; word-break: break-word; }
+.tr-route li span { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+.tr-day summary { display: flex; justify-content: space-between; gap: 8px; min-height: 44px; align-items: center; border-top: 1px solid var(--line); cursor: pointer; }
+.tr-open { color: var(--red); font-style: normal; font-weight: 700; font-size: 13px; }
+.tr-meta { font-size: 13px; }
+.tr-trip .row b { min-width: 0; overflow-wrap: anywhere; }
 .linkbtn-block { display: block; text-align: center; text-decoration: none; margin-top: 12px; }
 .bookpage .closed-card .title { font-size: 1.15rem; font-weight: 700; margin-bottom: 6px; }
 .bookpage .closed-card .contact { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
