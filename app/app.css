@@ -278,7 +278,7 @@ label.check input { width: 22px; min-height: 22px; height: 22px; flex: 0 0 auto;
 
 .bookpage .steph { font-size: 17px; margin: 18px 0 2px; color: var(--teal-2); }
 .bookpage .addr { position: relative; }
-.bookpage .sugg { position: absolute; top: 100%; left: 0; right: 0; z-index: 5; background: #101010; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.bookpage .sugg { position: static; margin-top: 6px; /* in normal flow: pushes the next fields down instead of covering the stops and flat-rate place chips */ background: #101010; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .bookpage .sugg button { display: block; width: 100%; text-align: left; padding: 12px; background: none; border: 0; border-top: 1px solid var(--line); font-size: 15px; color: var(--text); }
 .bookpage .sugg button:first-child { border-top: 0; }
 .bookpage table.review { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 15px; }
@@ -692,3 +692,9 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 #cal-card input[readonly] { width: 100%; font-size: 13px; }
 #cal-card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 #cal-card .actions .btn { width: auto; flex: 1 1 140px; text-align: center; text-decoration: none; }
+
+/* Address suggestions under pickup / drop-off / stops in the owner app (Dec 10, 2026). */
+.addr-sugg { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin-top: 2px; background: #161616; border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: 15rem; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+.addr-sugg button { display: block; width: 100%; text-align: left; padding: 12px; min-height: 44px; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; font-size: 16px; color: var(--text); }
+.addr-sugg button:first-child { border-top: 0; }
+.addr-sugg button:active, .addr-sugg button:focus { background: #242424; outline: none; }
