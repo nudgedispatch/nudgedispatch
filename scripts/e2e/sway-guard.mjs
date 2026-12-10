@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unstable_dev } from "wrangler";
 import { chromium } from "playwright-core";
+import { createHash } from "node:crypto";
 
 const root = process.env.REPO || new URL("../..", import.meta.url).pathname;
 const out = process.argv[2] || process.env.OUT || join(root, "e2e-artifacts", "sway");
@@ -68,6 +69,20 @@ try {
   const made = await call(worker, "/api/admin/concierge/concierges", { method: "POST", admin: true, body: { email: "maya@avalon.example", fullName: "Maya Torres", hotelId: hotel.data.hotel.id } });
   await call(worker, "/api/concierge/setup", { method: "POST", body: { token: made.data.setupToken, password: CB_PASS, policyConfirmed: true } });
 
+  // Client ride-confirmation page (/c/<token>, PR #83): plant a confirm token in the local throwaway D1.
+  let confirmToken = "";
+  if (ride) {
+    confirmToken = createHash("sha256").update("sway-confirm-token").digest("base64url");
+    const th = createHash("sha256").update("rideconfirm:" + confirmToken).digest("hex");
+    const sqlFile = join(persistTo, "sway-confirm.sql");
+    writeFileSync(sqlFile, `INSERT INTO ride_reminders (id, company_id, ride_id, kind, status, channel, attempts, token_hash, pickup_key, sent_at, response, response_note, responded_at, created_at) VALUES ('rr-sway', (SELECT company_id FROM rides WHERE id = '${ride}'), '${ride}', 'confirm', 'sent', 'sms', 1, '${th}', '${day} 09:00', ${Date.now() - 3600e3}, NULL, NULL, NULL, ${Date.now() - 3600e3});`);
+    await new Promise((resolve, reject) => {
+      const child = spawn("npx", ["wrangler", "d1", "execute", "nudge-app-local", "-c", "wrangler.toml", "--local", "--persist-to", persistTo, "--file", sqlFile], { cwd: root, env: { ...process.env, CI: "1" }, stdio: "ignore" });
+      child.on("error", reject);
+      child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error("seed confirm token exited " + code))));
+    });
+  }
+
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome-stable", args: ["--no-sandbox", "--disable-gpu"] });
 
   const measure = (page) => page.evaluate(() => {
@@ -122,6 +137,8 @@ try {
     ["owner", "/#/trips", "trip-report"],
     ["owner", "/#/driver-docs", "driver-docs"],
     ["owner", "/#/profile", "profile"],
+    ["owner", "/#/settings/messages", "client-messages"],
+    ["public", confirmToken && "/c/" + confirmToken, "client-confirm-page"],
     ["driver", "/#/rides", "driver-rides"],
     ["driver", ride && "/#/rides/" + ride, "driver-ride-detail"],
     ["driver", "/#/documents", "driver-documents"],
