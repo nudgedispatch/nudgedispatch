@@ -975,6 +975,93 @@ function wireAccountCard() {
   };
 }
 
+// Client messages (ride confirmation + thank-you): per-company switches, timing and wording. Saved through /api/reminders/settings.
+async function renderClientMessages(gen) {
+  setTabs(true);
+  shell(`<p class="muted"><a href="#/settings/business">More</a></p><h1>Client messages</h1><div id="box" class="muted">Loading…</div>`);
+  const res = await api("/api/reminders/settings");
+  if (gen !== renderGen) return;
+  const box = document.querySelector("#box");
+  if (!res.data.ok) { box.textContent = res.data.error || "Could not load client messages."; return; }
+  if (!res.data.ready) { box.innerHTML = `<p class="note">Client messages need a database update first. Ask your Nudge Dispatch contact.</p>`; return; }
+  const d = res.data;
+  const s = d.settings;
+  const opt = (value, text, cur) => `<option value="${value}"${String(cur) === String(value) ? " selected" : ""}>${esc(text)}</option>`;
+  const chan = d.channels.sms.ready ? "Texts are ready." : "Texts are not available: " + d.channels.sms.problem;
+  const mail = d.channels.email.ready ? " If a client has no phone number, the message goes by email." : " Email is not set up yet, so clients without a phone number are skipped.";
+  box.innerHTML = `<p class="note" id="msg-channels">${esc(chan)}${esc(mail)} Clients can tap "Stop these reminders" on the confirm page, and then get none.</p>
+    <form id="msg-form" class="fields">
+      <section class="card msg-section full" id="msg-confirm">
+        <h2>Ride confirmation</h2>
+        <p class="sub">Asks the client to confirm that nothing has changed. They tap Yes, all good, or Something changed (with a note). Sent once per ride. Never between 9 PM and 8 AM Eastern, and never for a pickup less than 2 hours away. A ride booked inside the window gets it shortly after booking.</p>
+        <label class="check"><input type="checkbox" id="confirmOn"${s.confirmOn ? " checked" : ""}> Send ride confirmation messages</label>
+        <label>Send before pickup<select id="confirmHours">${[24, 18, 12].map((h) => opt(h, h + " hours", s.confirmHours)).join("")}${[24, 18, 12].includes(s.confirmHours) ? "" : opt(s.confirmHours, s.confirmHours + " hours", s.confirmHours)}</select></label>
+        <label class="check"><input type="checkbox" id="noReplyFlag"${s.noReplyFlag ? " checked" : ""}> Alert me when there is no reply 3 hours before pickup</label>
+        <label class="full">Message (leave empty to use the standard wording)<textarea id="confirmText" maxlength="300" placeholder="${esc(d.defaults.confirmText)}">${esc(s.confirmText)}</textarea></label>
+        <p class="sub">You can use {name} {company} {date} {time} {pickup} {link}. The reply link is always included.</p>
+        <p class="sub">Preview</p><div class="msg-preview" id="preview-confirm"></div>
+      </section>
+      <section class="card msg-section full" id="msg-thanks">
+        <h2>Thank-you after the ride</h2>
+        <p class="sub">Sent once, after you mark the ride complete. Not for cancelled rides or rides where the client was never picked up. Never between 9 PM and 8 AM Eastern; it waits until 8 AM.</p>
+        <label class="check"><input type="checkbox" id="thanksOn"${s.thanksOn ? " checked" : ""}> Send thank-you messages</label>
+        <label>Send after the ride is complete<select id="thanksDelayMin">${[30, 45, 60].map((m) => opt(m, m + " minutes", s.thanksDelayMin)).join("")}${[30, 45, 60].includes(s.thanksDelayMin) ? "" : opt(s.thanksDelayMin, s.thanksDelayMin + " minutes", s.thanksDelayMin)}</select></label>
+        <label class="check"><input type="checkbox" id="thanksReview"${s.thanksReview ? " checked" : ""}> Include my Google review link</label>
+        <p class="sub" id="review-state">${d.review.set ? "Your review link from Business details is added to the message." : d.review.available ? "No review link yet. Add one in Business details (More, Business) and it is added automatically." : "Review links need a database update first, so none is added."}</p>
+        <label class="full">Message (leave empty to use the standard wording)<textarea id="thanksText" maxlength="300" placeholder="${esc(d.defaults.thanksText)}">${esc(s.thanksText)}</textarea></label>
+        <p class="sub">You can use {name} {company} {review}. The review line is only added when you have a review link.</p>
+        <p class="sub">Preview</p><div class="msg-preview" id="preview-thanks"></div>
+      </section>
+      <p class="err full" id="msg-err" role="status"></p>
+      <button class="btn full" type="submit" id="msg-save">Save client messages</button>
+      <button class="btn ghost full" type="button" id="msg-reset">Use the standard wording</button>
+    </form>
+    <p class="sub">Texts use your texting add-on and show in Sent texts. Nothing is sent to a client who has no usable number, or who stopped reminders.</p>`;
+  const val = () => ({
+    confirmOn: document.querySelector("#confirmOn").checked,
+    confirmHours: Number(document.querySelector("#confirmHours").value),
+    noReplyFlag: document.querySelector("#noReplyFlag").checked,
+    confirmText: document.querySelector("#confirmText").value,
+    thanksOn: document.querySelector("#thanksOn").checked,
+    thanksDelayMin: Number(document.querySelector("#thanksDelayMin").value),
+    thanksReview: document.querySelector("#thanksReview").checked,
+    thanksText: document.querySelector("#thanksText").value,
+  });
+  const err = document.querySelector("#msg-err");
+  const paint = (data) => {
+    document.querySelector("#preview-confirm").textContent = data.previews.confirm;
+    document.querySelector("#preview-thanks").textContent = data.previews.thanks;
+  };
+  paint(d);
+  let timer = 0;
+  const refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const r = await api("/api/reminders/settings", { method: "PUT", body: { ...val(), preview: true } });
+      if (gen !== renderGen) return;
+      if (r.data.ok) { err.textContent = ""; paint(r.data); } else err.textContent = r.data.error || "";
+    }, 250);
+  };
+  document.querySelector("#msg-form").addEventListener("input", refresh);
+  document.querySelector("#msg-form").addEventListener("change", refresh);
+  document.querySelector("#msg-reset").onclick = () => {
+    document.querySelector("#confirmText").value = "";
+    document.querySelector("#thanksText").value = "";
+    refresh();
+  };
+  document.querySelector("#msg-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const btn = document.querySelector("#msg-save");
+    btn.disabled = true;
+    err.textContent = "Saving…";
+    const r = await api("/api/reminders/settings", { method: "PUT", body: val() });
+    btn.disabled = false;
+    if (!r.data.ok) { err.textContent = r.data.error || "Could not save."; return; }
+    err.textContent = "Saved.";
+    paint(r.data);
+  };
+}
+
 async function renderSentTexts(gen) {
   setTabs(true);
   shell(`<p class="muted"><a href="#/settings">More</a></p><h1>Sent texts</h1><p class="note">Texts Nudge sent from your account, newest first. This list is read only. The message text and full phone number are not kept, only the last four digits.</p><div id="box" class="muted">Loading…</div>`);
@@ -993,6 +1080,26 @@ async function renderSentTexts(gen) {
   </div>`).join("");
 }
 
+// Owner: did the client answer the ride-confirmation message? (Only after the confirmation went out.)
+function confirmBadgeHtml(ride) {
+  const c = ride && ride.confirmation;
+  if (!c || !isOwnerView()) return "";
+  return `<div class="sub confirm-line"><span class="badge confirm-${esc(c.state)}" data-confirm="${esc(c.state)}">${esc(c.label)}</span></div>`;
+}
+function confirmDetailHtml(ride) {
+  const c = ride && ride.confirmation;
+  if (!c || !isOwnerView()) return "";
+  const how = c.channel === "email" ? "email" : "text";
+  const sent = c.sentAt ? "Confirmation " + how + " sent " + when(c.sentAt) + " ET." : "";
+  const said = c.respondedAt ? "Client answered " + when(c.respondedAt) + " ET." : "No answer yet.";
+  return `<section class="card" id="confirm-status-card"><h2>Ride confirmation</h2>
+    <p><span class="badge confirm-${esc(c.state)}" data-confirm="${esc(c.state)}">${esc(c.label)}</span></p>
+    <p class="sub">${esc(sent)} ${esc(said)}</p>
+    ${c.note ? `<div class="confirm-note" id="confirm-note">${esc(c.note)}</div>` : ""}
+    ${c.state === "changed" ? `<p class="sub">Contact the client to sort it out, then edit the ride.</p>` : ""}
+    ${c.state === "stale" ? `<p class="sub">The pickup time or date was edited after the client said all was good.</p>` : ""}
+  </section>`;
+}
 function rideCardHtml(ride, pending, roster, opts = {}) {
   const when = `${esc(ride.date)} · ${esc(time12(ride.time))}`;
   const fare = ride.status === "requested" || !ride.fare || ride.fare === "$0.00" ? "" : " · " + esc(ride.fare);
@@ -1015,6 +1122,7 @@ function rideCardHtml(ride, pending, roster, opts = {}) {
       <div class="sub">${esc(ride.pickup)} → ${esc(ride.dropoff)}</div>
       ${stopsSummaryHtml(ride, "div")}
       ${ride.driverName ? `<div class="sub">Driver: ${esc(ride.driverName)}</div>` : ""}
+      ${confirmBadgeHtml(ride)}
       ${String(ride.source || "").startsWith("Concierge · ") ? `<div class="sub"><span class="badge cbx-tag">${esc(ride.source)}</span></div>` : ""}
       ${trip}${phone}${notes}${quote}${actions}${prog}${markPaid}
     </div>`;
@@ -1412,6 +1520,7 @@ async function renderRide(id, gen) {
     </section>
     <p class="sub noprint" id="ride-map-off" hidden>Map unavailable</p>
     <div id="trip-slot"></div>
+    ${confirmDetailHtml(ride)}
     <div class="stack noprint">
       ${ride.status === "requested" && !driverView ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, 'id="final-fare"', 'id="approve"', fleetOwner ? roster : null, 'id="approve-driver"')}<div class="pend-actions"><button class="btn ghost" id="decline" type="button">Decline</button></div>` : ""}
       ${schedule.nav ? `<a class="btn ghost" id="maps" href="${esc(schedule.nav.url)}" target="_blank" rel="noopener">${esc(schedule.nav.label)}</a>` : ""}
@@ -2806,6 +2915,7 @@ const MORE_ITEM_TAB = {
   "booking-card": "business",
   "brand-card": "business",
   "rates-card": "business",
+  "reminders-card": "business",
   "f": "business",
   "plan-card": "billing",
   "card-card": "billing",
@@ -2825,7 +2935,7 @@ const MORE_ITEM_TAB = {
 };
 // Short names for deep links, e.g. #/settings/booking.
 const MORE_SECTION_ALIAS = {
-  booking: "booking-card", qr: "booking-card", brand: "brand-card", rates: "rates-card", business: "f", details: "f",
+  booking: "booking-card", qr: "booking-card", brand: "brand-card", rates: "rates-card", messages: "reminders-card", reminders: "reminders-card", business: "f", details: "f",
   drivers: "drivers-card", trips: "trips-card", "trip-report": "trips-card",
   plan: "plan-card", card: "card-card", payment: "card-card", paypal: "paypal-card", assisted: "assisted-card",
   concierge: "cb-card",
@@ -3067,6 +3177,11 @@ async function renderSettings(gen) {
       <h2>Trip report</h2>
       <p class="sub">Driver hours, trips with stops and step times, for the last 90 days. Export to CSV or print.</p>
       <a class="btn ghost full linkbtn-block" href="#/trips">Open trip report</a>
+    </section>` : ""}
+    ${state.me.role === "owner" ? `<section class="card" id="reminders-card">
+      <h2>Client messages</h2>
+      <p class="sub">Text clients to confirm a ride the day before, and thank them after the ride. Switch each on or off and change the wording.</p>
+      <a class="btn ghost full linkbtn-block" id="reminders-link" href="#/settings/messages">Edit client messages</a>
     </section>` : ""}
     <section class="card" id="rates-card">
       <h2>Rates &amp; instant quotes</h2>
@@ -5179,6 +5294,7 @@ async function route() {
   if (name === "rides" && id) return renderRide(id, gen);
   if (name === "invoices" && id) return renderInvoice(id, gen);
   if (name === "settings" && id === "texts" && isOwnerView()) return renderSentTexts(gen);
+  if (name === "settings" && id === "messages" && isOwnerView()) return renderClientMessages(gen);
   if (name === "settings" && id === "rates") return renderRateSheet(gen);
   if (name === "settings" && id === "brand") return renderBrandSettings(gen);
   if (name === "profile" && id === "cancel") return renderCancelTrial(gen);

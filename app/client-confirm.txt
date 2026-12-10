@@ -1,0 +1,152 @@
+(function () {
+  "use strict";
+  var main = document.getElementById("confirm-main");
+  var token = (location.pathname.match(/^\/c\/([A-Za-z0-9_-]+)\/?$/) || [])[1] || "";
+  var data = null;
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function show(nodes) {
+    main.textContent = "";
+    nodes.forEach(function (n) { main.appendChild(n); });
+  }
+  function api(path, options) {
+    var init = options || {};
+    init.headers = Object.assign({ "x-nudge-client": "1" }, init.headers || {});
+    return fetch(path, init).then(function (res) {
+      return res.json().catch(function () { return { ok: false, error: "Something went wrong." }; });
+    }).catch(function () { return { ok: false, error: "No connection. Please try again." }; });
+  }
+  function post(path, body) {
+    return api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  }
+  function tripCard() {
+    var card = el("div", undefined, "card confirm-trip");
+    card.appendChild(el("div", data.date + " at " + data.time, "title"));
+    var rows = [["Pickup", data.pickup], ["Drop-off", data.dropoff]];
+    rows.forEach(function (r) {
+      if (!r[1]) return;
+      var row = el("div", undefined, "sub");
+      row.appendChild(el("strong", r[0] + ": "));
+      row.appendChild(document.createTextNode(r[1]));
+      card.appendChild(row);
+    });
+    return card;
+  }
+  function contactLine() {
+    if (!data.businessPhone) return null;
+    var p = el("p", "Need to reach us right away? ", "sub");
+    var a = el("a", "Call " + (data.business || "us"));
+    a.href = "tel:" + data.businessPhone.replace(/[^0-9+]/g, "");
+    p.appendChild(a);
+    return p;
+  }
+  function stopLink() {
+    var p = el("p", undefined, "sub confirm-stop");
+    var b = el("button", "Stop these reminders", "linkish");
+    b.type = "button";
+    b.onclick = function () {
+      b.disabled = true;
+      post("/api/confirm/" + token + "/stop", {}).then(function (r) {
+        p.textContent = r.ok ? "Okay. You will not get more automatic messages from " + (data.business || "us") + "." : (r.error || "Could not save. Please try again.");
+      });
+    };
+    p.appendChild(b);
+    return p;
+  }
+  function thanks(kind) {
+    var nodes = [el("h1", kind === "yes" ? "Thank you. You are all set." : "Thank you. We got your note.")];
+    nodes.push(el("p", kind === "yes" ? "We will see you at " + data.time + " on " + data.date + "." : (data.business || "The company") + " will review your note and contact you if needed."));
+    nodes.push(tripCard());
+    var again = el("button", "Change my answer", "btn ghost full");
+    again.type = "button";
+    again.onclick = function () { paint(); };
+    nodes.push(again);
+    var c = contactLine();
+    if (c) nodes.push(c);
+    show(nodes);
+  }
+  function changeForm() {
+    var form = el("form", undefined, "fields");
+    var label = el("label", "What changed? (optional)", "full");
+    var note = el("textarea");
+    note.id = "note";
+    note.maxLength = 500;
+    note.rows = 4;
+    note.placeholder = "New time, new pickup place, more passengers, cancel, anything else";
+    label.appendChild(note);
+    var msg = el("p", "", "err full");
+    msg.setAttribute("role", "status");
+    var send = el("button", "Send to " + (data.business || "us"), "btn full");
+    send.type = "submit";
+    var back = el("button", "Back", "btn ghost full");
+    back.type = "button";
+    back.onclick = function () { paint(); };
+    form.appendChild(label);
+    form.appendChild(msg);
+    form.appendChild(send);
+    form.appendChild(back);
+    form.onsubmit = function (event) {
+      event.preventDefault();
+      send.disabled = true;
+      msg.textContent = "Sending…";
+      post("/api/confirm/" + token, { answer: "changed", note: note.value }).then(function (r) {
+        send.disabled = false;
+        if (!r.ok) { msg.textContent = r.error || "Could not send. Please try again."; return; }
+        data.response = "changed";
+        data.note = note.value;
+        thanks("changed");
+      });
+    };
+    var h = el("h1", "Tell us what changed");
+    show([h, tripCard(), form]);
+    note.focus();
+  }
+  function paint() {
+    if (data.state !== "open") {
+      var gone = data.state === "cancelled" ? "This ride was cancelled." : "This ride is over, so replies are closed.";
+      var nodes = [el("h1", data.business || "Your ride"), el("p", gone), tripCard()];
+      var c0 = contactLine();
+      if (c0) nodes.push(c0);
+      return show(nodes);
+    }
+    var nodes2 = [el("h1", "Confirm your ride")];
+    nodes2.push(el("p", (data.firstName ? "Hi " + data.firstName + ". " : "") + (data.business || "Your car service") + " has you booked for:", "sub"));
+    nodes2.push(tripCard());
+    if (data.response === "yes") nodes2.push(el("p", "You told us this is all good.", "note"));
+    if (data.response === "changed") nodes2.push(el("p", "You told us something changed.", "note"));
+    var yes = el("button", "Yes, all good", "btn full");
+    yes.type = "button";
+    var msg = el("p", "", "err");
+    msg.setAttribute("role", "status");
+    yes.onclick = function () {
+      yes.disabled = true;
+      msg.textContent = "Saving…";
+      post("/api/confirm/" + token, { answer: "yes" }).then(function (r) {
+        yes.disabled = false;
+        if (!r.ok) { msg.textContent = r.error || "Could not save. Please try again."; return; }
+        data.response = "yes";
+        thanks("yes");
+      });
+    };
+    var no = el("button", "Something changed", "btn ghost full");
+    no.type = "button";
+    no.onclick = changeForm;
+    nodes2.push(yes);
+    nodes2.push(no);
+    nodes2.push(msg);
+    var c = contactLine();
+    if (c) nodes2.push(c);
+    nodes2.push(stopLink());
+    show(nodes2);
+  }
+  if (!token) return show([el("p", "This link is not valid.")]);
+  api("/api/confirm/" + token).then(function (r) {
+    if (!r.ok) return show([el("h1", "Link not found"), el("p", r.error || "This link is not valid or has expired.")]);
+    data = r;
+    paint();
+  });
+})();

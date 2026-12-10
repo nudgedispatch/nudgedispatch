@@ -231,5 +231,11 @@ export function rideAlertPayload(kind, ride, companyName = "") {
   if (kind === "cancelled") {
     return { ...base, title: "Ride cancelled", body: detail || "A ride you were assigned was cancelled.", url: "/#/rides", requireInteraction: false };
   }
+  if (kind === "changed") {
+    return { ...base, title: "Client reported a change", body: detail || "Open Nudge to read their note.", url: "/#/rides/" + id, requireInteraction: true };
+  }
+  if (kind === "noreply") {
+    return { ...base, title: "No reply to the ride confirmation", body: detail || "Open Nudge to see the ride.", url: "/#/rides/" + id, requireInteraction: false };
+  }
   return { ...base, kind: "test", rideId: "", tag: "nudge-test", title: "Test alert from Nudge", body: "Alerts are working on this phone.", url: "/#/rides", requireInteraction: false };
 }
