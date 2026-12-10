@@ -2780,7 +2780,8 @@ function rsToServer(rs) {
       vehicles: rs.vehicles,
       flatFares: rs.flatFares.map((f) => ({
         place: f.place, placeKeywords: f.placeKeywords, area: f.area, areaKeywords: f.areaKeywords,
-        prices: Object.fromEntries(rs.vehicles.map((v, i) => [v.name, f.prices[i] || { oneWay: "", roundTrip: "" }]).filter(([name]) => name)),
+        // By position, lined up with vehicles, so a name with stray spaces can't lose its price.
+        prices: rs.vehicles.map((v, i) => f.prices[i] || { oneWay: "", roundTrip: "" }),
       })),
       fees: rs.fees,
       gratuityPercent: rs.gratuityPercent,

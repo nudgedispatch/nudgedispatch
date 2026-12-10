@@ -2245,7 +2245,9 @@ function readTrip(body, sheet) {
   const vehicleId = str(body.vehicle, 40);
   const vehicle = sheet && Array.isArray(sheet.vehicles) ? sheet.vehicles.find((v) => v.id === vehicleId) : null;
   const hoursNum = Number(body.hours);
-  const hours = tripType === "hourly" && Number.isFinite(hoursNum) && hoursNum > 0 && hoursNum <= 24 && Math.round(hoursNum * 2) === hoursNum * 2 ? hoursNum : null;
+  // Hours are kept whatever the trip type: an hourly trip needs them, and for other trip types the quote
+  // uses hourly pricing when hours are given (and the vehicle has an hourly rate).
+  const hours = Number.isFinite(hoursNum) && hoursNum > 0 && hoursNum <= 24 && Math.round(hoursNum * 2) === hoursNum * 2 ? hoursNum : null;
   const passengers = Number(body.passengers ?? 1);
   return {
     tripType,
