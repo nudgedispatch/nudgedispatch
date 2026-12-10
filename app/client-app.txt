@@ -765,6 +765,20 @@ function trialPausedHtml() {
 }
 
 // ---- Iron Gate parity, batch A (Dec 9, 2026): Rides tabs + Today, client search, share text, owner account tools ----
+/* parity-b-pure-start */
+// Nearest drivers list (owner only). Shows names, miles and minutes away, never a position.
+function nearestDriversHtml(data) {
+  const list = Array.isArray(data.drivers) ? data.drivers : [];
+  if (!list.length) return esc(data.note || "No drivers are sharing a fresh location.");
+  const rowHtml = (d) => {
+    const away = d.minutes === null || d.minutes === undefined ? "distance unavailable" : d.miles + " mi · " + d.minutes + " min away";
+    const seen = d.ageMinutes < 1 ? "just now" : d.ageMinutes + " min ago";
+    return '<div class="nearest-row"><span>' + esc(d.name || "Driver") + (d.vehicle ? " · " + esc(d.vehicle) : "") + "<br>" + esc(away) + " · seen " + esc(seen) + "</span>" +
+      (d.assigned ? '<span class="muted">Assigned</span>' : '<button class="btn ghost" type="button" data-pick="' + esc(d.id) + '">Assign</button>') + "</div>";
+  };
+  return list.map(rowHtml).join("") + (data.note ? '<p class="sub">' + esc(data.note) + "</p>" : "");
+}
+/* parity-b-pure-end */
 /* parity-a-pure-start */
 function rideIsClosed(ride) { return ride.status === "cancelled" || ride.status === "declined"; }
 function rideInProgress(ride) { return !!(ride.schedule && ride.schedule.progress) && ride.status === "scheduled"; }
@@ -1182,11 +1196,13 @@ async function renderRideEdit(id, gen) {
       <label>Passengers<input id="e-pax" type="number" min="1" max="14" inputmode="numeric" value="${esc(ride.passengers)}"></label>
       <label>Bags<input id="e-bags" type="number" min="0" max="30" inputmode="numeric" value="${ride.luggage == null ? "" : esc(ride.luggage)}"></label>
       <label>Fare (USD)<input id="e-fare" inputmode="decimal" required value="${esc((cents / 100).toFixed(2))}"></label>
+      <label>Tip (USD)<input id="e-tip" inputmode="decimal" value="${esc(ride.tipCents ? (ride.tipCents / 100).toFixed(2) : "")}" placeholder="0.00" autocomplete="off"></label>
       <label>Payment status<select id="e-payment"><option value="unpaid">Unpaid</option><option value="invoiced">Invoiced</option><option value="paid">Paid</option></select></label>
       <label class="full">Flight (optional)<input id="e-flight" maxlength="12" autocapitalize="characters" value="${esc(ride.flight)}"></label>
       <label class="full">Source (optional)<input id="e-source" maxlength="40" placeholder="e.g. Phone, Website, Referral" value="${esc(ride.source === "owner" ? "" : ride.source)}"></label>
       ${fleetOwner ? `<label class="full">Driver<select id="e-driver"><option value="">Unassigned</option>${formerDriver}${roster.map((m) => `<option value="${esc(m.id)}">${esc(driverOptionLabel(m))}</option>`).join("")}</select></label>` : ""}
       <label class="full">Notes<textarea id="e-notes">${esc(ride.notes)}</textarea></label>
+      <label class="full">Driver notes (only you and the driver see these)<textarea id="e-driver-notes" maxlength="1000">${esc(ride.driverNotes || "")}</textarea></label>
       <p class="sub full">${ride.returnDate ? "Return trip: " + esc(ride.returnDate) + (ride.returnTime ? " at " + esc(time12(ride.returnTime)) : "") + ". " : ""}To change the trip type or return time, cancel this ride and enter a new one. Cancel and progress steps stay on the ride screen.</p>
       <p class="err full" id="err"></p>
       <button class="btn full" type="submit">Save changes</button>
@@ -1211,6 +1227,8 @@ async function renderRideEdit(id, gen) {
       payment: document.querySelector("#e-payment").value,
       flight: document.querySelector("#e-flight").value,
       notes: document.querySelector("#e-notes").value,
+      tip: document.querySelector("#e-tip").value.trim(),
+      driverNotes: document.querySelector("#e-driver-notes").value,
     };
     const srcNow = document.querySelector("#e-source").value;
     if (srcNow !== (ride.source === "owner" ? "" : ride.source)) body.source = srcNow;
@@ -1256,6 +1274,13 @@ async function renderRide(id, gen) {
     ["On my way to pickup", schedule.toPickupMinutes == null ? "Not recorded" : schedule.toPickupMinutes + " min"],
     ["Waiting", schedule.waitingMinutes == null ? "Not recorded" : schedule.waitingMinutes + " min"],
     ["Trip", schedule.tripMinutes == null ? "Not recorded" : schedule.tripMinutes + " min"],
+    ...(schedule.round ? [
+      ["Return on my way", schedule.returnEnRouteLabel ? schedule.returnEnRouteLabel + " ET" : "Not recorded"],
+      ["Return arrived", schedule.returnArrivedLabel ? schedule.returnArrivedLabel + " ET" : "Not recorded"],
+      ["Return picked up", schedule.returnPickedUpLabel ? schedule.returnPickedUpLabel + " ET" : "Not recorded"],
+      ["Return dropped off", schedule.returnDroppedOffLabel ? schedule.returnDroppedOffLabel + " ET" : "Not recorded"],
+      ["Return trip", schedule.returnTripMinutes == null ? "Not recorded" : schedule.returnTripMinutes + " min"],
+    ] : []),
   ];
   const sharing = loc.data.ok && loc.data.location && loc.data.location.sharing;
   const roster = (drivers && drivers.data && drivers.data.drivers) || [];
@@ -1290,6 +1315,8 @@ async function renderRide(id, gen) {
       <table class="times">${rows.map(([name, value]) => `<tr><th>${esc(name)}</th><td>${esc(value)}</td></tr>`).join("")}</table>
       <p class="sub">Times are Eastern and come only from taps. Waiting is from Arrived to Picked up.</p>
       ${ride.notes ? `<p>${esc(ride.notes)}</p>` : ""}
+      ${ride.tipCents && !driverView ? `<p class="sub" id="ride-tip">Tip: ${esc(money(ride.tipCents))} (added to the invoice total)</p>` : ""}
+      ${ride.driverNotes ? `<div class="driver-note" id="driver-note"><strong>Driver notes</strong><p>${esc(ride.driverNotes)}</p><p class="sub">Only you and the driver see this. Clients never do.</p></div>` : ""}
     </article>
     <div id="trip-slot"></div>
     <div class="stack noprint">
@@ -1305,7 +1332,7 @@ async function renderRide(id, gen) {
     ${!driverView && ride.status !== "requested" && ride.status !== "declined" ? `<a class="btn ghost full linkbtn-block noprint" id="edit-ride" href="#/rides/${esc(ride.id)}/edit">Edit ride</a>` : ""}
     ${!driverView && (ride.status === "scheduled" || ride.status === "completed") ? shareBlockHtml(ride) : ""}
     ${!driverView && ride.status === "scheduled" ? `<form id="stops-form" class="card noprint"><h2>Stops</h2>${stopEditorHtml(rideStops(ride), "ride-stops")}<button class="btn ghost full" type="submit" id="save-stops">Save stops</button><p class="err" id="stopserr"></p></form>` : ""}
-    ${fleetOwner && ride.status !== "requested" && ride.status !== "declined" ? `<form id="assign" class="card noprint"><label>Assigned driver<select id="driver"><option value="">Unassigned</option>${formerDriver}${roster.map((member) => `<option value="${esc(member.id)}">${esc(driverOptionLabel(member))}</option>`).join("")}</select></label><p class="err" id="assignerr"></p></form>` : ""}
+    ${fleetOwner && ride.status !== "requested" && ride.status !== "declined" ? `<form id="assign" class="card noprint"><label>Assigned driver<select id="driver"><option value="">Unassigned</option>${formerDriver}${roster.map((member) => `<option value="${esc(member.id)}">${esc(driverOptionLabel(member))}</option>`).join("")}</select></label><button class="btn ghost full" id="nearest" type="button">Show nearest drivers</button><div id="nearest-out" class="sub" aria-live="polite"></div><p class="err" id="assignerr"></p></form>` : ""}
     <section class="card noprint${ride.status === "requested" || ride.status === "declined" ? " hidden" : ""}">
       <h2>Your location</h2>
       <p class="note">Sharing stays on only while this ride screen is open and the phone is unlocked. Updates pause when you leave this page or lock the phone. Nudge does not track in the background, and it does not text the location link to anyone.</p>
@@ -1355,6 +1382,25 @@ async function renderRide(id, gen) {
       route();
     };
   }
+  const nearestBtn = document.querySelector("#nearest");
+  if (nearestBtn) nearestBtn.onclick = async () => {
+    const out = document.querySelector("#nearest-out");
+    nearestBtn.disabled = true;
+    out.textContent = "Looking…";
+    const res = await api("/api/rides/" + id + "/nearest-drivers");
+    if (gen !== renderGen) return;
+    nearestBtn.disabled = false;
+    if (!res.data.ok) { out.textContent = res.data.error || "Could not look up drivers."; return; }
+    out.innerHTML = nearestDriversHtml(res.data);
+    out.querySelectorAll("[data-pick]").forEach((button) => {
+      button.onclick = async () => {
+        const next = await apiAllowConflict("/api/rides/" + id, { method: "PATCH", body: { driverUserId: button.dataset.pick } });
+        if (next.cancelled) return;
+        if (!next.data.ok) { out.textContent = next.data.error || "Could not assign the driver."; return; }
+        route();
+      };
+    });
+  };
   if (sharing) { locWatch.rideId = id; locWatch.on = true; locStartWatch(); }
   const step = document.querySelector("#step");
   if (step) step.onclick = async () => {
@@ -1611,10 +1657,12 @@ async function renderNewRide(gen) {
       <label>Passengers<input id="passengers" type="number" min="1" max="14" value="1" inputmode="numeric"></label>
       <label>Bags<input id="bags" type="number" min="0" max="30" inputmode="numeric" placeholder="0"></label>
       <label>Fare (USD)<input id="fare" inputmode="decimal" placeholder="125.00" required></label>
+      <label>Tip (USD, optional)<input id="tip" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
       <label>Source (optional)<input id="source" maxlength="40" placeholder="Phone, Referral..." autocomplete="off"></label>
       ${newFleet ? `<label class="full">Driver<select id="new-driver"><option value="__auto">Preferred driver, if the client has one</option><option value="">Unassigned</option>${newRoster.map((m) => `<option value="${esc(m.id)}">${esc(driverOptionLabel(m))}</option>`).join("")}</select></label>` : ""}
       <label class="full">Flight (optional)<input id="flight" maxlength="12" autocapitalize="characters"></label>
       <label class="full">Notes<textarea id="notes"></textarea></label>
+      <label class="full">Driver notes (only you and the driver see these)<textarea id="driver-notes" maxlength="1000"></textarea></label>
       <p class="err full" id="err"></p>
       <button class="btn full" type="submit">Save ride</button>
     </form>`);
@@ -1645,6 +1693,8 @@ async function renderNewRide(gen) {
         fare: document.querySelector("#fare").value,
         flight: document.querySelector("#flight").value,
         notes: document.querySelector("#notes").value,
+        ...(document.querySelector("#tip").value.trim() ? { tip: document.querySelector("#tip").value.trim() } : {}),
+        ...(document.querySelector("#driver-notes").value.trim() ? { driverNotes: document.querySelector("#driver-notes").value } : {}),
         ...(tripType ? { tripType } : {}),
         ...(tripType === "round-trip" ? { returnDate: document.querySelector("#returnDate").value, returnTime: document.querySelector("#returnTime").value } : {}),
         ...(stops.length ? { stops } : {}),
@@ -1697,6 +1747,7 @@ async function renderInvoice(id, gen) {
         <tr><td>Drop-off</td><td>${esc(trip.dropoff)}</td></tr>
         ${trip.returnDate ? `<tr><td>Return</td><td>${esc(longIssued(trip.returnDate))}${trip.returnTime ? " " + esc(time12(trip.returnTime)) : ""}</td></tr>` : ""}
         <tr><td>Passengers</td><td>${esc(trip.passengers)}</td></tr>
+        ${trip.tipCents ? `<tr class="tip-row"><td>Fare</td><td>${esc(money(trip.fareCents))}</td></tr><tr class="tip-row"><td>Tip</td><td>${esc(money(trip.tipCents))}</td></tr>` : ""}
         ${trip.flight ? `<tr><td>Flight</td><td>${esc(trip.flight)}</td></tr>` : ""}
       </table>
       ${invoice.receiptUrl ? `<p class="sub">Rider receipt link (sent with Email and Text): <a href="${esc(invoice.receiptUrl)}" target="_blank" rel="noopener">${esc(invoice.receiptUrl)}</a></p>` : ""}
@@ -3333,7 +3384,7 @@ function flightChipHtml(ride) {
 
 // Keep in sync with app/progress-nav.js shouldAutoOpenMaps.
 function shouldAutoOpenMaps(step, undo) {
-  return undo !== true && (step === "En route" || step === "Picked up");
+  return undo !== true && (step === "En route" || step === "Picked up" || step === "Return on my way" || step === "Return picked up");
 }
 
 // Open a window in the click (sync) so iOS Safari / Android Chrome PWAs don't block Maps
