@@ -75,7 +75,7 @@ try {
     confirmToken = createHash("sha256").update("sway-confirm-token").digest("base64url");
     const th = createHash("sha256").update("rideconfirm:" + confirmToken).digest("hex");
     const sqlFile = join(persistTo, "sway-confirm.sql");
-    writeFileSync(sqlFile, `INSERT INTO ride_reminders (id, company_id, ride_id, kind, status, channel, attempts, token_hash, pickup_key, sent_at, response, response_note, responded_at, created_at) VALUES ('rr-sway', (SELECT company_id FROM rides WHERE id = '${ride}'), '${ride}', 'confirm', 'sent', 'sms', 1, '${th}', '${day} 09:00', ${Date.now() - 3600e3}, NULL, NULL, NULL, ${Date.now() - 3600e3});`);
+    writeFileSync(sqlFile, `INSERT INTO ride_reminders (id, company_id, ride_id, kind, status, channel, attempts, token_hash, pickup_key, sent_at, response, response_note, responded_at, created_at) VALUES ('rr-sway', (SELECT company_id FROM rides WHERE id = '${ride}'), '${ride}', 'confirm', 'sent', 'sms', 1, '${th}', '${day} 09:00', ${Date.now() - 3600e3}, '', '', NULL, ${Date.now() - 3600e3});`);
     await new Promise((resolve, reject) => {
       const child = spawn("npx", ["wrangler", "d1", "execute", "nudge-app-local", "-c", "wrangler.toml", "--local", "--persist-to", persistTo, "--file", sqlFile], { cwd: root, env: { ...process.env, CI: "1" }, stdio: "ignore" });
       child.on("error", reject);
