@@ -677,3 +677,14 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .nearest-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid rgba(127,127,127,.25); }
 .nearest-row span { min-width: 0; overflow-wrap: anywhere; }
 .nearest-row .btn { width: auto; flex: 0 0 auto; }
+
+/* Parity D: invoice extra charges, Cash App QR */
+.extras { margin: 10px 0; }
+.extras summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.extra-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.extra-presets .btn { padding: 6px 10px; min-height: 36px; width: auto; }
+.extra-row { display: grid; grid-template-columns: 1fr 52px 84px 40px; gap: 6px; margin: 6px 0; align-items: center; }
+.extra-row input { min-width: 0; }
+.extra-row .extra-remove { padding: 4px 0; min-height: 40px; width: 40px; }
+.pay-qr { width: 132px; height: 132px; margin-top: 6px; background: #fff; image-rendering: pixelated; }
+@media print { .extras, .sms-box { display: none !important; } .pay-qr { width: 120px; height: 120px; } }

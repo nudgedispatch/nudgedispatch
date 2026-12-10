@@ -230,7 +230,9 @@ function cut(value, max) {
   return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
 }
 
-// PayPal v2 draft: Nudge invoice number, one "Car service" line, tips on, no tax, due on receipt.
+// PayPal v2 draft: Nudge invoice number, one "Car service" line, no tax, due on receipt. PayPal's own tip box is on
+// unless the Nudge invoice already carries a tip (trip.tipCents): then the amount already includes it and a second
+// tip box would invite the rider to tip twice.
 export function buildPayPalInvoice({ number, amountCents, issuedOn, billName, billEmail, trip, businessName, terms }) {
   const cents = Math.round(Number(amountCents));
   if (!Number.isFinite(cents) || cents <= 0) throw new PayPalError("This invoice has no amount, so it can't go to PayPal.", 400, "INPUT");
@@ -254,7 +256,7 @@ export function buildPayPalInvoice({ number, amountCents, issuedOn, billName, bi
       unit_amount: { currency_code: "USD", value: (cents / 100).toFixed(2) },
       unit_of_measure: "AMOUNT",
     }],
-    configuration: { allow_tip: true, tax_inclusive: false },
+    configuration: { allow_tip: !(Number(t.tipCents) > 0), tax_inclusive: false },
   };
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(issuedOn || ""))) draft.detail.invoice_date = issuedOn;
   if (terms) draft.detail.terms_and_conditions = cut(terms, 4000);

@@ -286,6 +286,7 @@ test("Send PayPal invoice: a ride tip is part of the one amount PayPal is sent",
     const draft = JSON.parse(mock.state.requests.find((r) => r.path === "/v2/invoicing/invoices").body);
     assert.equal(draft.items.length, 1);
     assert.equal(draft.items[0].unit_amount.value, "140.50", "PayPal reads the same invoice amount, now including the tip");
+    assert.equal(draft.configuration.allow_tip, false, "the tip is already in the amount, so the PayPal tip box is off");
   } finally {
     if (worker) await worker.stop();
     mock.server.close();
