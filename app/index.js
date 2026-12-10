@@ -1459,6 +1459,7 @@ function rideJson(row, role = "owner") {
     // Tip counts toward the invoice total. Driver notes are for the office and the driver only; no public page reads them.
     tipCents: Number(row.tip_cents) || 0,
     driverNotes: row.driver_notes || "",
+    ...owner && row.confirmation ? { confirmation: row.confirmation } : {},
     flightAlert: row.flight_alert ? { kind: row.flight_alert_kind, message: row.flight_alert, at: row.flight_alert_at } : null,
     updatedAt: row.updated_at,
     ...owner ? { driverVehicle: row.assigned_driver_vehicle || "", driverPlate: row.assigned_driver_plate || "", clientId: row.client_id, clientPhone: row.client_phone || "", clientEmail: row.client_email || "", fareCents: row.fare_cents, fare: money(row.fare_cents), notes: row.notes, payment: row.payment, source: row.source || "", quote: rideQuoteJson(row) } : {},
@@ -3285,6 +3286,18 @@ const CB_EXTRAS = makeCbExtras(CB_DEPS);
 Object.assign(CB_DEPS, { cbSearchExtras: CB_EXTRAS.cbSearchExtras, cbCheckDriver: CB_EXTRAS.cbCheckDriver, cbPickDriver: CB_EXTRAS.cbPickDriver, cbInboxExtras: CB_EXTRAS.cbInboxExtras, cbRoster: CB_EXTRAS.rosterFor });
 // Concierge admin page (signed-in platform admin or allowlisted owner; see app/concierge-admin-api.js).
 const CAD_DEPS = { ...CB_DEPS, requireUser, requireCsrf, placesSuggestions };
+// Tests only: a fixed clock for the ride-message cron. Ignored whenever SMS_MODE is live.
+function rideMessagesNow(env) {
+  const n = Number(env && env.RIDE_MESSAGES_TEST_NOW);
+  return String(env && env.SMS_MODE || "").toLowerCase() !== "live" && Number.isFinite(n) && n > 0 ? n : void 0;
+}
+__name(rideMessagesNow, "rideMessagesNow");
+// Client ride messages (migration 0032): confirmation reminder and thank-you text. See app/ride-reminders-api.js.
+const RR = makeRideReminders({
+  json, fail, isResponse, authed, ownerOnly, readJson, readPublicJson, rateLimitAllow, sha256Hex, randomToken, clientIp, firstNameOf, longDate, writeAudit,
+  billingRow, smsOn, smsAllowed, planOf, payingNow, textingProblem, recipientProblem, usCanadaE164, sendBlandSms, stripeKeyProblem, reportSmsUsage, SMS_NOT_PAYING_NOTE,
+  companyOpen: cbCompanyOpen, notifyOwners: notifyOwnersRide
+});
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
   const url = new URL(request.url);
@@ -3412,6 +3425,8 @@ async function handleApi(request, env) {
     if (path === "/api/invites/peek" && method === "POST") return peekInvite(request, env);
     if (path === "/api/sms/status" && method === "GET") return smsStatus(request, env);
     if (path === "/api/sms/messages" && method === "GET") return listSentTexts(request, env);
+    if (path === "/api/reminders/settings" && method === "GET") return RR.getSettings(request, env);
+    if (path === "/api/reminders/settings" && method === "PUT") return RR.putSettings(request, env);
     if (path === "/api/account/password" && method === "POST") return changePassword(request, env);
     if (path === "/api/logout-all" && method === "POST") return logoutEverywhere(request, env);
     const rideText = /^\/api\/rides\/([0-9a-f-]{36})\/text$/.exec(path);
@@ -3530,6 +3545,11 @@ async function handleApi(request, env) {
     if (receiptOne && method === "GET") return getReceipt(request, env, receiptOne[1]);
     const receiptDriver = /^\/api\/receipt\/([A-Za-z0-9_-]{1,64})\/driver$/.exec(path);
     if (receiptDriver && method === "POST") return postReceiptDriver(request, env, receiptDriver[1]);
+    const confirmOne = /^\/api\/confirm\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+    if (confirmOne && method === "GET") return RR.publicGet(request, env, confirmOne[1]);
+    if (confirmOne && method === "POST") return RR.publicAnswer(request, env, confirmOne[1]);
+    const confirmStop = /^\/api\/confirm\/([A-Za-z0-9_-]{1,64})\/stop$/.exec(path);
+    if (confirmStop && method === "POST") return RR.publicOptOut(request, env, confirmStop[1]);
     const publicBook = /^\/api\/public\/book\/([^/]+)$/.exec(path);
     if (publicBook && method === "GET") return getPublicBook(request, env, decodeURIComponent(publicBook[1]));
     if (publicBook && method === "POST") return postPublicBook(request, env, decodeURIComponent(publicBook[1]));
@@ -4424,7 +4444,7 @@ async function smsStatus(request, env) {
 __name(smsStatus, "smsStatus");
 // Owner "Sent texts" list (Dec 9, 2026): every text Nudge sent or tried to send for this company, newest first.
 // Read only. The app never stores the message body or the full number, only the last four digits.
-var SENT_TEXT_KINDS = { on_my_way: "On my way", arrived: "Arrived", invoice: "Invoice link", review: "Review request" };
+var SENT_TEXT_KINDS = { on_my_way: "On my way", arrived: "Arrived", invoice: "Invoice link", review: "Review request", confirm: "Ride confirmation", thanks: "Thank you" };
 async function listSentTexts(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -5103,6 +5123,7 @@ async function listRides(request, env) {
   const tab = ridesTab(params.get("tab"));
   if (!tab) {
     const rows3 = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId).all();
+    await RR.attach(env, user.companyId, rows3.results);
     return json({ ok: true, rides: (rows3.results || []).map((row) => rideJson(row, user.role)) });
   }
   const today = todayInZone();
@@ -5129,6 +5150,7 @@ async function listRides(request, env) {
   const rows = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND ${where} ORDER BY r.pickup_date ${tab === "upcoming" ? "ASC" : "DESC"}, r.pickup_time ${tab === "upcoming" ? "ASC" : "DESC"} LIMIT ? OFFSET ?`).bind(user.companyId, ...binds, limit + 1, offset).all();
   const list = rows.results || [];
   const hasMore = list.length > limit;
+  await RR.attach(env, user.companyId, list);
   return json({ ok: true, tab, today, offset, hasMore: tab === "all" ? hasMore : false, rides: list.slice(0, limit).map((row) => rideJson(row, user.role)) });
 }
 __name(listRides, "listRides");
@@ -5759,6 +5781,7 @@ async function getRide(request, env, id) {
   const row = await ownedRide(env, user, id);
   if (!row) return fail(404, "Ride not found.");
   const invoice = await env.DB.prepare("SELECT id, number FROM invoices WHERE company_id = ? AND ride_id = ?").bind(user.companyId, id).first();
+  if (user.role === "owner") await RR.attach(env, user.companyId, [row]);
   return json({ ok: true, ride: rideJson(row, user.role), invoice: invoice || null });
 }
 __name(getRide, "getRide");
@@ -7487,6 +7510,22 @@ async function notifyOwnersNewRequest(env, companyId, rideId) {
   return results;
 }
 __name(notifyOwnersNewRequest, "notifyOwnersNewRequest");
+// Ride confirmation replies: the same owner push alerts as new booking requests (owners who turned them on).
+async function notifyOwnersRide(env, companyId, rideId, kind) {
+  if (!vapidConfigured(env)) return null;
+  const ride = await env.DB.prepare("SELECT id, pickup_date, pickup_time, pickup, status, approval FROM rides WHERE company_id = ? AND id = ?").bind(companyId, rideId).first();
+  if (!ride || ride.status !== "scheduled") return null;
+  const owners = (await env.DB.prepare(
+    "SELECT DISTINCT m.user_id FROM memberships m JOIN push_subscriptions p ON p.company_id = m.company_id AND p.user_id = m.user_id WHERE m.company_id = ? AND m.role = 'owner'"
+  ).bind(companyId).all()).results || [];
+  if (!owners.length) return null;
+  const company = await env.DB.prepare("SELECT name FROM companies WHERE id = ?").bind(companyId).first();
+  const payload = rideAlertPayload(kind, ride, company ? company.name : "");
+  const results = [];
+  for (const row of owners) results.push(await pushToUser(env, companyId, row.user_id, payload, { ttl: 6 * 60 * 60, urgency: "high", topic: String(rideId).replace(/-/g, "").slice(0, 32) }));
+  return results;
+}
+__name(notifyOwnersRide, "notifyOwnersRide");
 function queueRideAlert(request, env, user, rideId, driverId, kind) {
   // Trip report (migration 0025): every assignment also writes a point-in-time trip record, even when push is off.
   if (kind === "assigned" && driverId && user) inBackground(request, () => snapshotRide(env, user, rideId, "assigned"));
@@ -7599,6 +7638,9 @@ import icon512Maskable from "./icons/icon-512-maskable.png";
 import bookHtml from "./book.html";
 import receiptHtml from "./receipt.html";
 import receiptJs from "./client-receipt.txt";
+import confirmHtml from "./confirm.html";
+import confirmJs from "./client-confirm.txt";
+import { makeRideReminders } from "./ride-reminders-api.js";
 import bookJsMain from "./client-book.txt";
 import bookCanvasJs from "./client-book-canvas.txt";
 import bookSwJs from "./client-book-sw.txt";
@@ -7681,6 +7723,7 @@ var FILES = {
   "/book-qr.js": { body: bookQrJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/book-qr.css": { body: bookQrCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/receipt.js": { body: receiptJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/confirm.js": { body: confirmJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/signup.js": { body: signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   // Concierge app (one shared app with its own sign-in). Same strict CSP as the owner app.
   "/concierge": { body: conciergeHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
@@ -7854,6 +7897,9 @@ async function serveShell(request, env) {
   if (url.pathname.startsWith(BRAND_FONT_PATH)) return serveBrandFont(url.pathname.slice(BRAND_FONT_PATH.length));
   let path = url.pathname;
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (/^\/c\/[A-Za-z0-9_-]{1,64}$/.test(path)) {
+    return new Response(confirmHtml, { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", { "x-robots-tag": "noindex, nofollow" }) });
+  }
   if (/^\/r\/[A-Za-z0-9_-]{1,64}$/.test(path)) {
     return new Response(receiptHtml, { status: 200, headers: securityHeaders("text/html; charset=utf-8", "no-store", { "x-robots-tag": "noindex, nofollow" }) });
   }
@@ -7910,6 +7956,7 @@ var index_default = {
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runFlightChecks(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "flight checks", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "flight checks", name: error instanceof Error ? error.name : "Error" }))));
     ctx.waitUntil(runCbExpiry(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "concierge expiry", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "concierge expiry", name: error instanceof Error ? error.name : "Error" }))));
+    ctx.waitUntil(RR.run(env, rideMessagesNow(env)).then((r) => console.log(JSON.stringify({ level: "info", msg: "ride messages", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "ride messages", name: error instanceof Error ? error.name : "Error" }))));
     ctx.waitUntil(runPayPalChecks(env).then((r) => console.log(JSON.stringify({ level: "info", msg: "paypal checks", ...r }))).catch((error) => console.log(JSON.stringify({ level: "error", msg: "paypal checks", name: error instanceof Error ? error.name : "Error" }))));
   }
 };

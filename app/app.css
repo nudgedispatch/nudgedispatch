@@ -742,3 +742,17 @@ a.btn.mt-8 { margin-top: 8px; }
 .cad-who { font-weight: 700; color: var(--text); }
 .cad-flash { outline: 2px solid var(--teal); }
 .cad-dup .pend-actions { margin-top: 8px; }
+
+/* Client ride confirmation page (/c/<token>) and owner ride-confirmation status. */
+.confirm-trip .title { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
+.confirm-stop { margin-top: 18px; }
+button.linkish { background: none; border: 0; padding: 4px 0; color: var(--teal-2); text-decoration: underline; font-size: 15px; min-height: 36px; }
+.badge.confirm-confirmed { color: var(--green); }
+.badge.confirm-changed { color: var(--red); }
+.badge.confirm-noreply, .badge.confirm-stale { color: #e0b252; }
+.badge.confirm-awaiting { color: var(--muted); }
+.confirm-note { background: #231a14; border: 1px solid #5b3a24; border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-preview { background: #101010; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 6px 0 12px; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-section { margin: 0 0 14px; }
+.msg-section h2 { margin-top: 0; }
+.msg-section label.check { min-height: 44px; }
