@@ -28,4 +28,5 @@ node scripts/e2e/concierge-base-address.mjs
 node scripts/e2e/concierge-admin.mjs
 node scripts/e2e/more-tabs-journeys.mjs
 node scripts/e2e/ride-confirm-journeys.mjs
+node scripts/e2e/sway-guard.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"

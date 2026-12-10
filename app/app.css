@@ -15,13 +15,21 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-body { min-height: 100vh; min-height: 100dvh; overflow-x: hidden; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
-img { max-width: 100%; height: auto; }
+/* Sideways sway guard (Dec 10, 2026): on phones, anything wider than the screen makes the mobile layout viewport grow,
+   so the whole page zooms out a little and can be dragged sideways. overflow-x: hidden on body alone does not stop
+   that (tested); clip on both html and body does. clip (not hidden) keeps position: sticky working (More tab bar). */
+html { overflow-x: clip; overscroll-behavior-x: none; }
+body { min-height: 100vh; min-height: 100dvh; overflow-x: clip; overscroll-behavior-x: none; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+img, svg, video, iframe { max-width: 100%; }
+/* Long unbroken text (links, emails, tokens) wraps instead of widening the page; flex/grid children may shrink. */
+#view, #view p, #view li, #view td, #view th, #view dd, #view dt, #view h1, #view h2, #view h3, #view label, #view .sub, .bookpage p, .bookpage li, .bookpage td { overflow-wrap: anywhere; }
+.row > *, .fields > * { min-width: 0; }
+img { height: auto; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--teal-2); }
-.skip { position: absolute; left: -999px; top: 0; }
-.skip:focus { left: 8px; background: #000; padding: 8px; z-index: 5; }
+.skip { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
+.skip:focus { left: 8px; width: auto; height: auto; clip: auto; clip-path: none; overflow: visible; background: #000; padding: 8px; z-index: 5; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px; background: rgba(11, 11, 11, .96); border-bottom: 1px solid var(--line); }
 .logo { width: 34px; height: 34px; border-radius: 8px; flex: 0 0 auto; }
@@ -118,7 +126,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 }
 
 /* Public booking page (/book/<slug>), look aligned with the demo booking page */
-body.bookpage { min-height: 100dvh; padding-bottom: calc(24px + env(safe-area-inset-bottom)); overflow-x: hidden; }
+body.bookpage { min-height: 100dvh; padding-bottom: calc(24px + env(safe-area-inset-bottom)); overflow-x: clip; }
 body.bookpage .top {
   position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; justify-content: flex-start; gap: 10px;
@@ -415,7 +423,7 @@ label.check.s-active { align-self: end; margin-bottom: 8px; }
 .a2hs-card .btn.full { margin: 8px 0 0; }
 
 /* Self-serve signup — phone-first */
-body.signup-page { padding-bottom: 0; overflow-x: hidden; }
+body.signup-page { padding-bottom: 0; overflow-x: clip; }
 .signup-page .top { position: static; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
 .signup-wrap {
   max-width: 560px;
