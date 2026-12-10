@@ -3445,6 +3445,8 @@ async function handleApi(request, env) {
     const rideMatch = /^\/api\/rides\/([0-9a-f-]{36})$/.exec(path);
     if (rideMatch && method === "GET") return getRide(request, env, rideMatch[1]);
     if (rideMatch && method === "PATCH") return updateRide(request, env, rideMatch[1]);
+    const rideMapMatch = /^\/api\/rides\/([0-9a-f-]{36})\/map$/.exec(path);
+    if (rideMapMatch && method === "GET") return getRideMap(request, env, rideMapMatch[1]);
     const progressMatch = /^\/api\/rides\/([0-9a-f-]{36})\/progress$/.exec(path);
     if (progressMatch && method === "POST") return postProgress(request, env, progressMatch[1]);
     const nearestMatch = /^\/api\/rides\/([0-9a-f-]{36})\/nearest-drivers$/.exec(path);
@@ -5660,6 +5662,79 @@ async function unskipOccurrence(request, env, id, occursOn) {
   return json({ ok: true, occursOn });
 }
 __name(unskipOccurrence, "unskipOccurrence");
+// In-app ride map (Dec 10, 2026). Same-origin image for the owner and the assigned driver only.
+// Google Static Maps is called server-side with GOOGLE_MAPS_SERVER_KEY; the key never reaches the browser and is never logged.
+var MAP_USER_LIMIT = 60; // uncached Google fetches per user per 15 minutes
+var MAP_USER_WINDOW_MS = 15 * 60 * 1e3;
+var MAP_CACHE_SECONDS = 10 * 60;
+function mapsStaticBase(env) {
+  // MAPS_STATIC_BASE is for local tests only (an http://127.0.0.1 mock); never set it in prod.
+  const b = (env && env.MAPS_STATIC_BASE) || "";
+  return /^http:\/\/127\.0\.0\.1:\d+$/.test(b) ? b : "https://maps.googleapis.com";
+}
+__name(mapsStaticBase, "mapsStaticBase");
+function mapUnavailable(upstreamStatus) {
+  return json({ ok: false, code: "maps_static_unavailable", upstreamStatus }, 502, { "cache-control": "no-store" });
+}
+__name(mapUnavailable, "mapUnavailable");
+async function getRideMap(request, env, id) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  if (user.role !== "owner" && user.role !== "driver") return fail(404, "Ride not found.");
+  const ride = await ownedRide(env, user, id); // drivers only match rides assigned to them
+  if (!ride) return fail(404, "Ride not found.");
+  const points = tripPoints(ride.pickup, parseStoredStops(ride.stops_json), ride.dropoff);
+  if (!points.length) return mapUnavailable(0);
+  let driverFix = null;
+  if (user.role === "owner" && ride.driver_user_id) {
+    const row = await env.DB.prepare(
+      "SELECT sharing, lat, lng, fix_at FROM driver_locations WHERE company_id = ? AND ride_id = ? AND user_id = ?"
+    ).bind(user.companyId, ride.id, ride.driver_user_id).first();
+    driverFix = freshDriverFix(row, Date.now());
+  }
+  const query = staticMapQuery(points, driverFix);
+  const cacheKey = new Request("https://ride-map-cache.nudgedispatch.invalid/v1/" + await sha256Hex(mapCacheId(points, driverFix)));
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const imageHeaders = (extra) => ({ "content-type": "image/png", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", ...extra });
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) return new Response(hit.body, { status: 200, headers: imageHeaders({ "x-map-cache": "hit" }) });
+    } catch {
+    }
+  }
+  if (!env.GOOGLE_MAPS_SERVER_KEY) {
+    console.log(JSON.stringify({ level: "warn", msg: "ride-map", upstreamStatus: 0, reason: "no_key" }));
+    return mapUnavailable(0);
+  }
+  if (!await limitHit(env, "ridemap:" + user.userId, MAP_USER_LIMIT, MAP_USER_WINDOW_MS)) {
+    return json({ ok: false, code: "maps_static_unavailable", upstreamStatus: 0, reason: "rate_limited" }, 429, { "cache-control": "no-store" });
+  }
+  let upstreamStatus = 0;
+  try {
+    const upstream = await fetch(mapsStaticBase(env) + "/maps/api/staticmap?" + query + "&key=" + encodeURIComponent(env.GOOGLE_MAPS_SERVER_KEY), { signal: AbortSignal.timeout(6e3) });
+    upstreamStatus = upstream.status;
+    const type = upstream.headers.get("content-type") || "";
+    if (!isImageResponse(upstream.status, type)) {
+      console.log(JSON.stringify({ level: "warn", msg: "ride-map", upstreamStatus, contentType: type.split(";")[0].slice(0, 40) }));
+      return mapUnavailable(upstreamStatus);
+    }
+    const bytes = await upstream.arrayBuffer();
+    if (cache) {
+      try {
+        await cache.put(cacheKey, new Response(bytes, { headers: { "content-type": "image/png", "cache-control": "max-age=" + MAP_CACHE_SECONDS } }));
+      } catch {
+      }
+    }
+    console.log(JSON.stringify({ level: "info", msg: "ride-map", upstreamStatus }));
+    return new Response(bytes, { status: 200, headers: imageHeaders({ "x-map-cache": "miss" }) });
+  } catch (error) {
+    console.log(JSON.stringify({ level: "warn", msg: "ride-map", upstreamStatus, reason: error instanceof Error ? error.name : "Error" }));
+    return mapUnavailable(upstreamStatus);
+  }
+}
+__name(getRideMap, "getRideMap");
+
 async function getRide(request, env, id) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -7544,6 +7619,7 @@ import { SAAS_NOTICE_VERSION, SAAS_NOTICE_AUDIT_ACTION, PUBLIC_BILLING_PLAN, SIG
 import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./drivers.js";
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";
+import { tripPoints, freshDriverFix, staticMapQuery, mapCacheId, isImageResponse } from "./ride-map.js";
 import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS_PRICE_MESSAGE } from "./stops.js";
 import { cbReady, cbStatus, cbLogin, cbLogout, cbMe, cbSetup, adminCbHotel, adminCbConcierge, adminCbConciergeStatus, adminCbSettings, getCbNetwork, putCbNetwork } from "./concierge-api.js";
 import conciergeHtml from "./concierge.html";

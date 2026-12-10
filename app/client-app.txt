@@ -1305,6 +1305,17 @@ async function renderRideEdit(id, gen) {
   };
 }
 
+// In-app ride map: a same-origin <img> (the session cookie goes with it). Shown only after it loads; any error says "Map unavailable".
+function loadRideMap(id, gen) {
+  const card = document.querySelector("#ride-map");
+  const off = document.querySelector("#ride-map-off");
+  const img = document.querySelector("#ride-map-img");
+  if (!card || !off || !img) return;
+  img.onload = () => { if (gen === renderGen) card.hidden = false; };
+  img.onerror = () => { if (gen !== renderGen) return; card.hidden = true; off.hidden = false; };
+  img.src = "/api/rides/" + encodeURIComponent(id) + "/map";
+}
+
 async function renderRide(id, gen) {
   setTabs(true);
   const driverView = state.me && state.me.role === "driver";
@@ -1393,6 +1404,12 @@ async function renderRide(id, gen) {
       ${ride.tipCents && !driverView ? `<p class="sub" id="ride-tip">Tip: ${esc(money(ride.tipCents))} (added to the invoice total)</p>` : ""}
       ${ride.driverNotes ? `<div class="driver-note" id="driver-note"><strong>Driver notes</strong><p>${esc(ride.driverNotes)}</p><p class="sub">Only you and the driver see this. Clients never do.</p></div>` : ""}
     </article>
+    <section class="card ride-map noprint" id="ride-map" hidden>
+      <h2>Map</h2>
+      <img id="ride-map-img" alt="Map of the pickup, stops and drop-off" width="640" height="400">
+      <p class="sub" id="ride-map-note">Straight line between stops, approximate. Not a driving route.</p>
+    </section>
+    <p class="sub noprint" id="ride-map-off" hidden>Map unavailable</p>
     <div id="trip-slot"></div>
     <div class="stack noprint">
       ${ride.status === "requested" && !driverView ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, 'id="final-fare"', 'id="approve"', fleetOwner ? roster : null, 'id="approve-driver"')}<div class="pend-actions"><button class="btn ghost" id="decline" type="button">Decline</button></div>` : ""}
@@ -1434,6 +1451,7 @@ async function renderRide(id, gen) {
     </form>`;
   wireApproveBlock(box);
   paintTripCard(ride, gen);
+  loadRideMap(id, gen);
   wireShareBlock();
   const stopsForm = document.querySelector("#stops-form");
   if (stopsForm) {
