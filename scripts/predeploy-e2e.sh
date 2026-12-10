@@ -26,4 +26,5 @@ node scripts/e2e/concierge-journeys.mjs
 node scripts/e2e/ride-map-journeys.mjs
 node scripts/e2e/concierge-base-address.mjs
 node scripts/e2e/concierge-admin.mjs
+node scripts/e2e/more-tabs-journeys.mjs
 echo "predeploy-e2e: passed; stamp $E2E_STAMP"

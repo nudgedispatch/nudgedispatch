@@ -786,7 +786,7 @@ function trialBannerHtml() {
       <p class="trial-line">${esc(b.line)}</p>
       <p class="sub">${esc(b.detail)}</p>
       ${contact}
-      <p class="sub"><a href="#/settings">Export your rides and clients</a> any time from More.</p>
+      <p class="sub"><a href="#/settings/export">Export your rides and clients</a> any time from More.</p>
     </section>`;
   }
   if (b.state === "converted" || b.state === "converting") {
@@ -2786,9 +2786,235 @@ async function renderBrandSettings(gen, companyId) {
   refresh();
 }
 
+// ---- More page tabs (Dec 10, 2026) ----
+// The More page (#/settings) had grown to a long stack of cards. It is now split into tabs: Business, Drivers (or Trips
+// for solo owners), Billing, Concierge and Account, plus an Admin tab that only appears when it has content (for the
+// concierge admin page, DEV-86: give the item id="more-admin-..." or data-more-tab="admin").
+// Deep links: #/settings/<tab> opens that tab; #/settings/<section id or short name> opens the tab that holds that
+// section and scrolls to it. A plain #/settings reopens the last tab used on this phone (localStorage).
+const MORE_TABS = [
+  { id: "business", label: "Business" },
+  { id: "drivers", label: "Drivers" },
+  { id: "billing", label: "Billing" },
+  { id: "concierge", label: "Concierge" },
+  { id: "account", label: "Account" },
+  { id: "admin", label: "Admin" },
+];
+const MORE_ITEM_TAB = {
+  "drivers-card": "drivers",
+  "trips-card": "drivers",
+  "booking-card": "business",
+  "brand-card": "business",
+  "rates-card": "business",
+  "f": "business",
+  "plan-card": "billing",
+  "card-card": "billing",
+  "paypal-card": "billing",
+  "assisted-card": "billing",
+  "cb-card": "concierge",
+  "alerts-top": "account",
+  "alerts": "account",
+  "cal-card": "account",
+  "export-card": "account",
+  "more-invoice-note": "account",
+  "more-a2hs-note": "account",
+  "account-card": "account",
+  "out": "account",
+  "more-admin-slot": "admin",
+  "cad-entry": "admin",
+};
+// Short names for deep links, e.g. #/settings/booking.
+const MORE_SECTION_ALIAS = {
+  booking: "booking-card", qr: "booking-card", brand: "brand-card", rates: "rates-card", business: "f", details: "f",
+  drivers: "drivers-card", trips: "trips-card", "trip-report": "trips-card",
+  plan: "plan-card", card: "card-card", payment: "card-card", paypal: "paypal-card", assisted: "assisted-card",
+  concierge: "cb-card",
+  alerts: "ride-alerts-card", calendar: "cal-card", export: "export-card", account: "account-card", security: "account-card", password: "account-card", signout: "out",
+  admin: "more-admin-slot",
+};
+const MORE_TAB_STORE = "nudge.moreTab";
+
+function moreTabKnown(id) { return MORE_TABS.some((t) => t.id === id); }
+function moreReadStoredTab() { try { const v = localStorage.getItem(MORE_TAB_STORE); return moreTabKnown(v) ? v : ""; } catch { return ""; } }
+function moreStoreTab(id) { try { localStorage.setItem(MORE_TAB_STORE, id); } catch { /* private mode */ } }
+
+function moreItemTab(el) {
+  const forced = el.getAttribute && el.getAttribute("data-more-tab");
+  if (forced && moreTabKnown(forced)) return forced;
+  if (el.id && MORE_ITEM_TAB[el.id]) return MORE_ITEM_TAB[el.id];
+  if (el.id && /^more-admin-/.test(el.id)) return "admin";
+  return "";
+}
+
+// Which tab each direct child of #view belongs to. Unknown items (a card added later) join the tab of the item before
+// them, so nothing disappears.
+function moreAssignTabs() {
+  const kids = [];
+  for (const el of [...view.children]) {
+    if (el.id === "moretabs" || el.classList.contains("morepanel")) continue;
+    if (el.id === "box") kids.push(...el.children);
+    else kids.push(el);
+  }
+  const out = [];
+  let prev = "business";
+  let seenTabs = false;
+  for (const el of kids) {
+    if (el.matches("h1") || (el.matches("p.muted") && !el.id)) { out.push([el, "header"]); continue; }
+    const tab = moreItemTab(el) || prev;
+    prev = tab;
+    seenTabs = true;
+    out.push([el, tab]);
+  }
+  return seenTabs ? out : [];
+}
+
+function morePanel(tab) { return view.querySelector(`.morepanel[data-more-panel="${tab}"]`); }
+
+function moreTabButtons() { return [...view.querySelectorAll('#moretabs [role="tab"]')]; }
+
+function moreVisibleTabs() { return moreTabButtons().filter((b) => !b.hidden).map((b) => b.dataset.moreTab); }
+
+function moreRefreshAdminTab() {
+  const panel = morePanel("admin");
+  const btn = view.querySelector('#moretabs [data-more-tab="admin"]');
+  if (!panel || !btn) return;
+  const has = [...panel.children].some((el) => el.id !== "more-admin-slot" || el.children.length || el.textContent.trim());
+  btn.hidden = !has;
+  if (!has && panel.classList.contains("on")) moreSelectTab(moreVisibleTabs()[0] || "business", { store: false });
+}
+
+function moreSelectTab(tab, { store = true, focus = false } = {}) {
+  if (!moreTabKnown(tab)) tab = "business";
+  const visible = moreVisibleTabs();
+  if (visible.length && !visible.includes(tab)) tab = visible.includes("business") ? "business" : visible[0];
+  for (const panel of view.querySelectorAll(".morepanel")) {
+    const on = panel.dataset.morePanel === tab;
+    panel.hidden = !on;
+    panel.classList.toggle("on", on);
+  }
+  for (const b of moreTabButtons()) {
+    const on = b.dataset.moreTab === tab;
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+    b.classList.toggle("on", on);
+    if (on && focus) b.focus();
+  }
+  if (store) moreStoreTab(tab);
+  return tab;
+}
+
+function moreScrollToSection(sectionId) {
+  const el = sectionId && document.getElementById(sectionId);
+  if (!el || !view.contains(el) || !el.getClientRects().length) { window.scrollTo({ top: 0 }); return; }
+  requestAnimationFrame(() => {
+    const header = document.querySelector("header.top");
+    const bar = view.querySelector("#moretabs");
+    const offset = (header ? header.offsetHeight : 0) + (bar && getComputedStyle(bar).position === "sticky" ? bar.offsetHeight : 0) + 8;
+    const top = el.getBoundingClientRect().top + window.scrollY - offset;
+    window.scrollTo({ top: Math.max(0, top), behavior: "auto" });
+  });
+}
+
+// Tab and section from the route: #/settings/<tab>, #/settings/<section>, #/settings/<tab>/<section>.
+function moreRouteTarget() {
+  const parts = routeName().parts;
+  if (parts[0] !== "settings") return { tab: "", section: "" };
+  let tab = "";
+  let section = "";
+  for (const raw of parts.slice(1)) {
+    const p = decodeURIComponent(raw).toLowerCase();
+    if (moreTabKnown(p) && !tab) { tab = p; continue; }
+    const id = MORE_SECTION_ALIAS[p] || p;
+    if (!section) section = id;
+  }
+  return { tab, section };
+}
+
+function moreSectionTab(sectionId) {
+  const el = sectionId && document.getElementById(sectionId);
+  if (!el || !view.contains(el)) return "";
+  const panel = el.closest(".morepanel");
+  return panel ? panel.dataset.morePanel : "";
+}
+
+let moreCardReturn = false;
+
+function setupMoreTabs() {
+  const bar = view.querySelector("#moretabs");
+  if (!bar) return;
+  const assigned = moreAssignTabs();
+  if (!assigned.length) return;
+  const panels = {};
+  for (const t of MORE_TABS) {
+    const panel = document.createElement("div");
+    panel.className = "morepanel";
+    panel.id = "more-panel-" + t.id;
+    panel.dataset.morePanel = t.id;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", "more-tab-" + t.id);
+    panel.tabIndex = 0;
+    panel.hidden = true;
+    panels[t.id] = panel;
+  }
+  const slot = document.createElement("div");
+  slot.id = "more-admin-slot";
+  panels.admin.appendChild(slot);
+  const box = view.querySelector(":scope > #box");
+  if (box) box.remove();
+  bar.after(...MORE_TABS.map((t) => panels[t.id]));
+  for (const [el, tab] of assigned) {
+    if (tab === "header") continue;
+    panels[tab].appendChild(el);
+  }
+  const fleet = !!document.querySelector("#drivers-card");
+  bar.innerHTML = MORE_TABS.map((t) => {
+    const label = t.id === "drivers" && !fleet ? "Trips" : t.label;
+    const empty = !panels[t.id].children.length || (t.id === "admin" && panels.admin.children.length === 1 && !slot.children.length);
+    return `<button type="button" role="tab" id="more-tab-${t.id}" class="moretab" data-more-tab="${t.id}" aria-controls="more-panel-${t.id}" aria-selected="false" tabindex="-1"${empty && t.id !== "admin" ? " hidden" : ""}>${label}</button>`;
+  }).join("");
+  bar.hidden = false;
+  const pick = (tab, focus) => {
+    const chosen = moreSelectTab(tab, { focus });
+    // Keep the address bar in step without re-rendering the page (replaceState fires no hashchange).
+    try { history.replaceState(history.state, "", location.pathname + location.search + "#/settings/" + chosen); } catch { /* ignore */ }
+    window.scrollTo({ top: 0 });
+  };
+  bar.onclick = (event) => {
+    const b = event.target.closest("[data-more-tab]");
+    if (b) pick(b.dataset.moreTab, false);
+  };
+  bar.onkeydown = (event) => {
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const tabs = moreTabButtons().filter((b) => !b.hidden);
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    event.preventDefault();
+    const j = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (i + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    pick(tabs[j].dataset.moreTab, true);
+  };
+  moreRefreshAdminTab();
+  if (typeof MutationObserver === "function") {
+    const mo = new MutationObserver(() => { if (!bar.isConnected) { mo.disconnect(); return; } moreRefreshAdminTab(); });
+    mo.observe(panels.admin, { childList: true, subtree: true });
+  }
+
+  const target = moreRouteTarget();
+  let tab = target.tab;
+  const sectionTab = moreSectionTab(target.section);
+  if (sectionTab) tab = sectionTab;
+  // Back from Stripe's card page (/?card_session=...#/settings): show the Payment method card.
+  if (!tab && moreCardReturn) tab = "billing";
+  if (!tab) tab = moreReadStoredTab() || "business";
+  moreSelectTab(tab);
+  if (sectionTab && target.section && !moreTabKnown(target.section)) moreScrollToSection(target.section);
+  else window.scrollTo({ top: 0 });
+}
+
 async function renderSettings(gen) {
   setTabs(true);
-  shell(`<h1>More</h1><p class="muted">${esc(state.me.companyName)} · ${esc(state.me.email)}</p>${state.me.accountKind === "fleet" ? `<section class="card" id="drivers-card"><h2>Drivers</h2><p class="note">Add a driver by name. Type of vehicle and plate are optional. Then set that driver's sign-in passcode here. Drivers sign in with the company code, their name, and the passcode. Nothing is texted or emailed. Remove a driver to take them off the roster: they cannot sign in, upcoming rides become unassigned, and completed rides keep their name.</p><p class="sub" id="driver-code">Company code: loading…</p><form id="add-driver"><label>Name<input id="driver-name" maxlength="80" required autocomplete="off"></label><label>Type of vehicle<input id="driver-vehicle" maxlength="40" placeholder="SUV" autocomplete="off"></label><label>Plate number<input id="driver-plate" maxlength="12" placeholder="ABC1234" autocomplete="off" autocapitalize="characters"></label><p class="err" id="driver-err"></p><button class="btn full" type="submit">Add driver</button></form><div id="docs-link"></div><div id="driver-list" class="muted">Loading drivers…</div></section>` : ""}<div id="box" class="muted">Loading…</div>`);
+  moreCardReturn = new URLSearchParams(location.search).has("card_session");
+  shell(`<h1>More</h1><p class="muted">${esc(state.me.companyName)} · ${esc(state.me.email)}</p><div class="moretabs" id="moretabs" role="tablist" aria-label="More sections" hidden></div>${state.me.accountKind === "fleet" ? `<section class="card" id="drivers-card"><h2>Drivers</h2><p class="note">Add a driver by name. Type of vehicle and plate are optional. Then set that driver's sign-in passcode here. Drivers sign in with the company code, their name, and the passcode. Nothing is texted or emailed. Remove a driver to take them off the roster: they cannot sign in, upcoming rides become unassigned, and completed rides keep their name.</p><p class="sub" id="driver-code">Company code: loading…</p><form id="add-driver"><label>Name<input id="driver-name" maxlength="80" required autocomplete="off"></label><label>Type of vehicle<input id="driver-vehicle" maxlength="40" placeholder="SUV" autocomplete="off"></label><label>Plate number<input id="driver-plate" maxlength="12" placeholder="ABC1234" autocomplete="off" autocapitalize="characters"></label><p class="err" id="driver-err"></p><button class="btn full" type="submit">Add driver</button></form><div id="docs-link"></div><div id="driver-list" class="muted">Loading drivers…</div></section>` : ""}<div id="box" class="muted">Loading…</div>`);
   const result = await api("/api/settings");
   if (gen !== renderGen) return;
   const box = document.querySelector("#box");
@@ -2814,7 +3040,7 @@ async function renderSettings(gen) {
       <p class="sub">Share this link so it sits on a client's phone or a hotel concierge screen. Requests wait in Rides until you approve them. Nothing is emailed or texted.</p>
       <p><input class="booking-link" id="booking-link" readonly value="${esc(bookingUrl)}"></p>
       <button class="btn full" id="copy-booking" type="button">Copy link</button>
-      ${qrUrl ? `<a class="btn ghost full" id="booking-qr" href="${esc(qrUrl)}" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;margin-top:8px">QR code</a>
+      ${qrUrl ? `<a class="btn ghost full linkbtn-block mt-8" id="booking-qr" href="${esc(qrUrl)}" target="_blank" rel="noopener">QR code</a>
       <p class="sub">The QR page has Share and Save image buttons. Open it on your phone and add it to your home screen for one-tap access.</p>` : ""}
       <p class="err" id="booking-copy"></p>
     </section>
@@ -2833,12 +3059,12 @@ async function renderSettings(gen) {
     ${state.me.role === "owner" ? `<section class="card" id="trips-card">
       <h2>Trip report</h2>
       <p class="sub">Driver hours, trips with stops and step times, for the last 90 days. Export to CSV or print.</p>
-      <a class="btn ghost full" href="#/trips" style="display:block;text-align:center;text-decoration:none">Open trip report</a>
+      <a class="btn ghost full linkbtn-block" href="#/trips">Open trip report</a>
     </section>` : ""}
     <section class="card" id="rates-card">
       <h2>Rates &amp; instant quotes</h2>
       <p class="sub">Set your vehicles, per-mile and hourly rates, airport flat fares, and fees. Clients see an estimate on your booking page; you confirm the final price when you approve.</p>
-      <a class="btn ghost full" href="#/settings/rates" style="display:block;text-align:center;text-decoration:none">Edit rate sheet</a>
+      <a class="btn ghost full linkbtn-block" href="#/settings/rates">Edit rate sheet</a>
     </section>
     <form id="f" class="fields">
       <label class="full">Business name<input id="businessName" value="${esc(s.businessName)}"></label>
@@ -2856,7 +3082,7 @@ async function renderSettings(gen) {
       <label class="full">Logo (optional)<input id="logo" type="file" accept="image/*,image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif">
         <span class="sub">PNG, JPG, WebP, or HEIC. We'll resize it to 384px and save a PNG under 120 KB.</span>
       </label>
-      ${s.logoDataUrl ? `<p class="full"><img alt="Current logo" src="${esc(s.logoDataUrl)}" style="width:72px;height:72px;object-fit:contain;background:#fff;border-radius:8px"></p>` : ""}
+      ${s.logoDataUrl ? `<p class="full"><img alt="Current logo" class="settings-logo" src="${esc(s.logoDataUrl)}"></p>` : ""}
       <fieldset class="full plan-card" id="theme-field">
         <legend>Booking page color</legend>
         <p class="sub">Optional header color for your booking page and QR code. You can change this any time. Company code cannot be changed.</p>
@@ -2877,8 +3103,8 @@ async function renderSettings(gen) {
     ${state.me.role === "owner" ? `<div id="alerts-top"></div><div id="alerts"></div><section class="card" id="cal-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<section class="card cbx" id="cb-card" hidden></section>` : ""}
     ${state.me.conciergeAdmin ? `<section class="card" id="cad-entry"><h2>Admin</h2><p class="sub">Concierge hotels and invites. Only platform admins see this.</p><a class="btn ghost full cad-link-btn" href="#/concierge-admin">Concierge admin</a></section>` : ""}
-    <p class="note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
-    <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
+    <p class="note" id="more-invoice-note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
+    <p class="muted" id="more-a2hs-note">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     ${state.me.role === "owner" ? accountCardHtml() : ""}
     <button class="btn ghost full" id="out" type="button">Sign out</button>`;
   if (state.me.role === "owner") wireAccountCard();
@@ -2992,6 +3218,8 @@ async function renderSettings(gen) {
       await refreshDrivers({ focusId: next.data.driver && next.data.driver.id });
     };
   }
+  if (gen !== renderGen) return;
+  setupMoreTabs();
 }
 
 function blobToDataUrl(file) {
@@ -3563,7 +3791,7 @@ function rsEditorHtml(rs, distanceOn) {
       <label class="switch"><input type="checkbox" data-path="enabled"${rs.enabled ? " checked" : ""}> Show instant estimates on my booking page</label>
       <p class="sub">Clients see an estimate with a short breakdown before they send a request. You still set the final price when you approve. Nothing is charged.</p>
       ${distanceOn ? "" : `<p class="note">Road-distance pricing is off until a maps key is added. Flat fares and hourly rates still give estimates; other trips show \u201cPrice on request\u201d and still come through.</p>`}
-      <label class="switch" style="margin-top:12px"><input type="checkbox" data-path="distancePricing"${rs.distancePricing !== false ? " checked" : ""}> Use distance pricing on the booking page</label>
+      <label class="switch mt-12"><input type="checkbox" data-path="distancePricing"${rs.distancePricing !== false ? " checked" : ""}> Use distance pricing on the booking page</label>
       <p class="sub">On: one-way and round trips that aren't a flat fare get a price by road miles. Off: those trips show \u201cPrice on request\u201d on your booking page, and you confirm the fare. Flat fares and hourly estimates still show.</p>
     </section>
     <section class="card">
@@ -3585,7 +3813,7 @@ function rsEditorHtml(rs, distanceOn) {
       <h2>Fees, gratuity, and rounding</h2>
       ${fees || `<p class="muted">No fees.</p>`}
       ${rs.fees.length < 5 ? `<button type="button" class="btn ghost full" id="add-fee">Add a fee</button>` : ""}
-      <div class="rate-grid" style="margin-top:12px">
+      <div class="rate-grid mt-12">
         ${rsField("gratuityPercent", "Gratuity % (0 = not included)", rs.gratuityPercent, { mode: "decimal" })}
         ${rsField("roundTripFactor", "Round trip = one way x", rs.roundTripFactor, { mode: "decimal" })}
         <label>Round fares up to<select data-path="roundTo">${[["1", "$1"], ["5", "$5"], ["10", "$10"]].map(([val, text]) => `<option value="${val}"${String(rs.roundTo) === val ? " selected" : ""}>${text}</option>`).join("")}</select></label>
@@ -3595,7 +3823,7 @@ function rsEditorHtml(rs, distanceOn) {
     <p class="err" id="err"></p>
     <button class="btn full" type="submit">Save rate sheet</button>
   </form>
-  <section class="card" style="margin-top:12px">
+  <section class="card mt-12">
     <h2>Try a quote</h2>
     <p class="sub">Uses your saved rates, even while estimates are hidden from clients.</p>
     <form id="tryq" novalidate>
@@ -3628,7 +3856,7 @@ function rsCollect(rs) {
 function quoteBoxHtml(quote) {
   if (!quote) return "";
   return `<div class="quote-box">
-      <div class="row"><span class="sub" style="margin:0">Quoted estimate${quote.label ? " \u00b7 " + esc(quote.label) : ""}</span><span class="qtotal">${esc(quote.total)}</span></div>
+      <div class="row"><span class="sub m-0">Quoted estimate${quote.label ? " \u00b7 " + esc(quote.label) : ""}</span><span class="qtotal">${esc(quote.total)}</span></div>
       ${quote.lines && quote.lines.length ? `<table class="qlines">${quote.lines.map((line) => `<tr><td>${esc(line.label)}</td><td>${esc(line.amount)}</td></tr>`).join("")}</table>` : ""}
       ${quote.notes && quote.notes.length ? `<div class="sub">${esc(quote.notes.join(" "))}</div>` : ""}
     </div>`;
@@ -4311,7 +4539,7 @@ async function renderCancelTrial(gen) {
         <p class="sub">${res.data.kind === "paid" ? `Your Solo subscription is cancelled. You won't be charged again.${until ? ` You can keep using Nudge until ${esc(until)}.` : ""}` : "Your free trial is cancelled and your card was not charged. Your booking page is off."}</p>
         <p class="sub">Your rides, clients, and invoices are kept. You can export them from More.</p>
         <p class="sub">To come back, email <a href="mailto:nudgedispatch@gmail.com">nudgedispatch@gmail.com</a>.</p>
-        <a class="btn ghost full linkbtn-block" href="#/settings">Export my data</a>
+        <a class="btn ghost full linkbtn-block" href="#/settings/export">Export my data</a>
       </section>`);
     window.scrollTo(0, 0);
   };

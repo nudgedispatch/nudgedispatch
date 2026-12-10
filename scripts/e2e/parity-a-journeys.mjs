@@ -178,7 +178,7 @@ try {
   assert.deepEqual([made.luggage, made.source, made.driverUserId], [4, "Phone", dee.id]);
 
   // ---- More: account card, sent texts ----
-  await go("/settings", "#account-card");
+  await go("/settings/account", "#account-card");
   await page.fill("#pw-cur", PASS); await page.fill("#pw-new", "short"); await page.fill("#pw-new2", "short");
   await noSideScroll("more"); await shot("9-more-account");
   await page.fill("#pw-new", "a-new-owner-pass-1"); await page.fill("#pw-new2", "different-pass-123");
@@ -192,7 +192,7 @@ try {
   await page.waitForSelector("text=Sent texts");
   await page.waitForSelector("#box");
   await noSideScroll("sent-texts"); await shot("10-sent-texts");
-  await go("/settings", "#signout-all");
+  await go("/settings/account", "#signout-all");
   dialogAnswer = true;
   await page.click("#signout-all");
   await page.waitForSelector("text=Sign in", { timeout: 10000 });

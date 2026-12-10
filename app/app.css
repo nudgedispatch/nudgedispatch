@@ -720,3 +720,17 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .cad-hotel { text-decoration: none; }
 .cad-mail { margin-top: 8px; }
 .cad-person .row, .cad-hotel .row { align-items: flex-start; }
+
+/* More page tabs (Dec 10, 2026) */
+.moretabs { position: sticky; top: calc(66px + env(safe-area-inset-top)); z-index: 4; display: flex; gap: 4px; margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
+.moretab { flex: 1 1 0; min-width: 0; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 6px 1px; white-space: nowrap; letter-spacing: 0; }
+@media (max-width: 374px) { .moretab { font-size: 12.5px; } }
+.moretab.on { background: var(--teal); border-color: var(--teal); color: #111; }
+.moretab:focus-visible { outline: 2px solid var(--teal-2); outline-offset: 2px; }
+.morepanel:focus { outline: none; }
+.morepanel[hidden], .moretab[hidden], .moretabs[hidden] { display: none; }
+#more-admin-slot:empty { display: none; }
+a.btn.mt-8 { margin-top: 8px; }
+.settings-logo { width: 72px; height: 72px; object-fit: contain; background: #fff; border-radius: 8px; }
+.mt-12 { margin-top: 12px; }
+.m-0 { margin: 0; }
