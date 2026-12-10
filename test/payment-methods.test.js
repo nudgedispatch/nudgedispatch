@@ -42,7 +42,7 @@ test("bad handles are rejected with a plain message", () => {
 });
 
 test("PayPal business profile links are accepted and stored as biz:handle", () => {
-  const error = "Enter your PayPal.Me name or your paypal.com/biz/profile link.";
+  const error = "Enter your PayPal.Me name or your paypal.biz or paypal.com/biz/profile link.";
   assert.deepEqual(normalizeHandle("paypal", "https://www.paypal.com/biz/profile/sanibel"), { handle: "biz:sanibel", error: "" });
   assert.deepEqual(normalizeHandle("paypal", "paypal.com/biz/profile/sanibel/"), { handle: "biz:sanibel", error: "" });
   assert.deepEqual(normalizeHandle("paypal", "https://paypal.com/biz/profile/sanibel/?foo=1#x"), { handle: "biz:sanibel", error: "" });
@@ -112,4 +112,38 @@ test("pay links carry the amount and invoice number", () => {
     "Zelle: (404) 555-0123",
     "Cash: Pay your driver in cash",
   ]);
+});
+
+test("paypal.biz short links are accepted and stored as the biz:handle they redirect to", () => {
+  const error = "Enter your PayPal.Me name or your paypal.biz or paypal.com/biz/profile link.";
+  for (const input of [
+    "https://paypal.biz/sanibel",
+    "http://paypal.biz/sanibel",
+    "paypal.biz/sanibel",
+    "https://www.paypal.biz/sanibel/",
+    "www.paypal.biz/sanibel/?utm_source=card#top",
+    "  HTTPS://PAYPAL.BIZ/sanibel  ",
+  ]) {
+    assert.deepEqual(normalizeHandle("paypal", input), { handle: "biz:sanibel", error: "" }, input);
+  }
+  for (const bad of [
+    "https://paypal.biz/",
+    "https://paypal.biz",
+    "https://paypal.biz/sanibel/extra",
+    "https://paypal.biz/bad name",
+    "https://paypal.biz.evil.com/sanibel",
+    "https://evilpaypal.biz/sanibel",
+    "https://paypal.business/sanibel",
+  ]) {
+    assert.deepEqual(normalizeHandle("paypal", bad), { handle: "", error }, bad);
+  }
+  const { methods, error: saveError } = validatePaymentMethods({
+    paypal: { on: true, handle: "https://paypal.biz/sanibel" },
+  });
+  assert.equal(saveError, "");
+  assert.deepEqual(methods.paypal, { on: true, handle: "biz:sanibel" });
+  const options = payOptions(methods, 12500, "TGS-1001");
+  assert.equal(options[0].display, "paypal.com/biz/profile/sanibel");
+  assert.equal(options[0].url, "https://www.paypal.com/biz/profile/sanibel");
+  assert.match(validatePaymentMethods({ paypal: { on: true, handle: "" } }).error, /paypal\.biz/);
 });
