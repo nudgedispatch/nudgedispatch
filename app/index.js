@@ -2142,6 +2142,7 @@ async function postPublicBook(request, env, slug) {
   }
   await env.DB.batch(statements);
   await autoRestoreClient(env, company.id, clientId, rideId, "", "booking-page");
+  if (vapidConfigured(env)) inBackground(request, () => notifyOwnersNewRequest(env, company.id, rideId));
   const view = quoted ? quoteView(quoted, publicCompanyName(company)) : null;
   return json({
     ok: true,
@@ -3347,6 +3348,9 @@ async function handleApi(request, env) {
     if (clientMatch && method === "DELETE") return deleteClient(request, env, clientMatch[1]);
     const clientRestore = /^\/api\/clients\/([0-9a-f-]{36})\/restore$/.exec(path);
     if (clientRestore && method === "POST") return restoreClient(request, env, clientRestore[1]);
+    if (path === "/api/calendar-feed" && method === "GET") return calendarFeedStatus(request, env);
+    if (path === "/api/calendar-feed" && method === "POST") return calendarFeedCreate(request, env);
+    if (path === "/api/calendar-feed" && method === "DELETE") return calendarFeedRevoke(request, env);
     if (path === "/api/push/config" && method === "GET") return pushConfig(request, env);
     if (path === "/api/push/subscribe" && method === "POST") return pushSubscribe(request, env);
     if (path === "/api/push/unsubscribe" && method === "POST") return pushUnsubscribe(request, env);
@@ -7185,6 +7189,123 @@ async function notifyRideDriver(env, companyId, rideId, driverId, kind) {
   });
 }
 __name(notifyRideDriver, "notifyRideDriver");
+// ---- Owner calendar feed (batch E, migration 0029_calendar_feed) ----
+// /cal/<token>.ics is read only and needs no login: the unguessable token is the credential (256 random bits, stored
+// only as a hash). It lists the company's confirmed rides with first name + last initial, never a phone or email.
+var calendarFeedCache = { ok: false, at: 0 };
+async function hasCalendarFeedTable(env) {
+  if (calendarFeedCache.ok) return true;
+  if (Date.now() - calendarFeedCache.at < 30e3) return false;
+  calendarFeedCache.at = Date.now();
+  try {
+    await env.DB.prepare("SELECT id FROM calendar_feed_tokens LIMIT 1").first();
+    calendarFeedCache.ok = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+__name(hasCalendarFeedTable, "hasCalendarFeedTable");
+async function calendarFeedStatus(request, env) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  if (!await hasCalendarFeedTable(env)) return json({ ok: true, ready: false, active: false });
+  const row = await env.DB.prepare("SELECT created_at, last_used_at FROM calendar_feed_tokens WHERE company_id = ? AND user_id = ? AND revoked_at IS NULL").bind(user.companyId, user.userId).first();
+  return json({ ok: true, ready: true, active: !!row, createdAt: row ? row.created_at : null, lastUsedAt: row ? row.last_used_at : null });
+}
+__name(calendarFeedStatus, "calendarFeedStatus");
+// Create or replace this owner's link. The old one stops working at once. The new link is returned here and never again.
+async function calendarFeedCreate(request, env) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  if (!await hasCalendarFeedTable(env)) return fail(409, "The calendar link needs a database update first. Ask your Nudge Dispatch contact.");
+  if (!await limitHit(env, "calfeed:" + user.userId, 10, 60 * 60 * 1e3)) return fail(429, "Too many new links. Try again in an hour.");
+  const token = randomToken();
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE calendar_feed_tokens SET revoked_at = ? WHERE company_id = ? AND user_id = ? AND revoked_at IS NULL").bind(now, user.companyId, user.userId),
+    env.DB.prepare("INSERT INTO calendar_feed_tokens (id, company_id, user_id, token_hash, created_at) VALUES (?, ?, ?, ?, ?)").bind(crypto.randomUUID(), user.companyId, user.userId, await sha256Hex("calfeed:" + token), now)
+  ]);
+  await writeAudit(env, user.userId, "calendar_feed.create", "company", user.companyId, {});
+  const origin = new URL(request.url).origin;
+  return json({ ok: true, active: true, createdAt: now, url: origin + "/cal/" + token + ".ics" }, 201, { "cache-control": "no-store" });
+}
+__name(calendarFeedCreate, "calendarFeedCreate");
+async function calendarFeedRevoke(request, env) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  if (!await hasCalendarFeedTable(env)) return json({ ok: true, active: false });
+  await env.DB.prepare("UPDATE calendar_feed_tokens SET revoked_at = ? WHERE company_id = ? AND user_id = ? AND revoked_at IS NULL").bind(Date.now(), user.companyId, user.userId).run();
+  await writeAudit(env, user.userId, "calendar_feed.revoke", "company", user.companyId, {});
+  return json({ ok: true, active: false });
+}
+__name(calendarFeedRevoke, "calendarFeedRevoke");
+function feedNotFound() {
+  return new Response("Not found", { status: 404, headers: securityHeaders("text/plain; charset=utf-8", "no-store", { "x-robots-tag": "noindex, nofollow" }) });
+}
+__name(feedNotFound, "feedNotFound");
+async function serveCalendarFeed(request, env, token) {
+  if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: securityHeaders("text/plain; charset=utf-8", "no-store") });
+  if (!FEED_TOKEN_RE.test(token) || !await hasCalendarFeedTable(env)) return feedNotFound();
+  if (!await rateLimitAllow(env, "calfeed-ip:" + await sha256Hex("calfeed-ip:" + clientIp(request)), 15 * 60 * 1e3, 120)) {
+    return new Response("Too many requests", { status: 429, headers: securityHeaders("text/plain; charset=utf-8", "no-store", { "retry-after": "900" }) });
+  }
+  const hash = await sha256Hex("calfeed:" + token);
+  const link = await env.DB.prepare(
+    `SELECT t.id, t.company_id, t.last_used_at, c.name AS company_name, c.status AS company_status, s.business_name
+     FROM calendar_feed_tokens t
+     JOIN memberships m ON m.company_id = t.company_id AND m.user_id = t.user_id AND m.role = 'owner'
+     JOIN companies c ON c.id = t.company_id
+     LEFT JOIN invoice_settings s ON s.company_id = t.company_id
+     WHERE t.token_hash = ? AND t.revoked_at IS NULL`
+  ).bind(hash).first();
+  if (!link || link.company_status === "suspended") return feedNotFound();
+  const now = Date.now();
+  if (!link.last_used_at || now - link.last_used_at > 60 * 60 * 1e3) {
+    await env.DB.prepare("UPDATE calendar_feed_tokens SET last_used_at = ? WHERE id = ?").bind(now, link.id).run();
+  }
+  const from = addDays(todayInZone(now), -FEED_DAYS_BACK);
+  const to = addDays(todayInZone(now), FEED_DAYS_AHEAD);
+  const rows = await env.DB.prepare(
+    `SELECT r.id, r.pickup_date, r.pickup_time, r.pickup, r.dropoff, r.passengers, r.flight, r.trip_type, r.hours, r.stops_json,
+            r.return_date, r.return_time, r.updated_at, c.name AS client_name, d.name AS driver_name
+     FROM rides r JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
+     LEFT JOIN drivers d ON d.user_id = r.driver_user_id AND d.company_id = r.company_id
+     WHERE r.company_id = ? AND r.pickup_date >= ? AND r.pickup_date <= ? AND r.status <> 'cancelled' AND COALESCE(r.approval, '') NOT IN ('requested', 'declined')
+     ORDER BY r.pickup_date, r.pickup_time LIMIT ?`
+  ).bind(link.company_id, from, to, FEED_MAX_RIDES).all();
+  const body = buildFeed({ companyName: link.business_name || link.company_name || "", rides: rows.results || [], origin: new URL(request.url).origin, nowMs: now });
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: { "content-type": "text/calendar; charset=utf-8", "cache-control": "private, no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow", "content-disposition": 'inline; filename="rides.ics"' }
+  });
+}
+__name(serveCalendarFeed, "serveCalendarFeed");
+// Batch E: a new booking-page request alerts the company owners who turned alerts on. The lock screen shows the pickup
+// time and area only: no rider name, phone, email or address. No push keys or no subscribed owner means nothing happens.
+async function notifyOwnersNewRequest(env, companyId, rideId) {
+  if (!vapidConfigured(env)) return null;
+  const ride = await env.DB.prepare("SELECT id, pickup_date, pickup_time, pickup, status, approval FROM rides WHERE company_id = ? AND id = ?").bind(companyId, rideId).first();
+  if (!ride || ride.approval !== "requested") return null;
+  const owners = (await env.DB.prepare(
+    "SELECT DISTINCT m.user_id FROM memberships m JOIN push_subscriptions p ON p.company_id = m.company_id AND p.user_id = m.user_id WHERE m.company_id = ? AND m.role = 'owner'"
+  ).bind(companyId).all()).results || [];
+  if (!owners.length) return null;
+  const company = await env.DB.prepare("SELECT name FROM companies WHERE id = ?").bind(companyId).first();
+  const payload = rideAlertPayload("request", ride, company ? company.name : "");
+  const results = [];
+  for (const row of owners) {
+    results.push(await pushToUser(env, companyId, row.user_id, payload, { ttl: 6 * 60 * 60, urgency: "high", topic: String(rideId).replace(/-/g, "").slice(0, 32) }));
+  }
+  return results;
+}
+__name(notifyOwnersNewRequest, "notifyOwnersNewRequest");
 function queueRideAlert(request, env, user, rideId, driverId, kind) {
   // Trip report (migration 0025): every assignment also writes a point-in-time trip record, even when push is off.
   if (kind === "assigned" && driverId && user) inBackground(request, () => snapshotRide(env, user, rideId, "assigned"));
@@ -7193,26 +7314,27 @@ function queueRideAlert(request, env, user, rideId, driverId, kind) {
   return inBackground(request, () => notifyRideDriver(env, user.companyId, rideId, driverId, kind));
 }
 __name(queueRideAlert, "queueRideAlert");
-function driverOnly(user) {
-  return user.role === "driver" ? null : fail(403, "Ride alerts are for drivers.");
+// Drivers get assignment alerts; owners can opt in to new booking request alerts (batch E). Each phone chooses by subscribing.
+function alertUserOnly(user) {
+  return user.role === "driver" || user.role === "owner" ? null : fail(403, "Alerts are for drivers and owners.");
 }
-__name(driverOnly, "driverOnly");
+__name(alertUserOnly, "alertUserOnly");
 async function pushConfig(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
-  const enabled = vapidConfigured(env) && user.role === "driver";
+  const enabled = vapidConfigured(env) && (user.role === "driver" || user.role === "owner");
   let devices = 0;
   if (enabled) {
     const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subscriptions WHERE company_id = ? AND user_id = ?").bind(user.companyId, user.userId).first();
     devices = row ? row.n : 0;
   }
-  return json({ ok: true, enabled, publicKey: enabled ? env.VAPID_PUBLIC_KEY : "", devices });
+  return json({ ok: true, enabled, publicKey: enabled ? env.VAPID_PUBLIC_KEY : "", devices, role: user.role });
 }
 __name(pushConfig, "pushConfig");
 async function pushSubscribe(request, env) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
-  const denied = driverOnly(user);
+  const denied = alertUserOnly(user);
   if (denied) return denied;
   if (!vapidConfigured(env)) return fail(503, "Ride alerts are not set up yet.");
   const body = await readJson(request);
@@ -7254,7 +7376,7 @@ __name(pushUnsubscribe, "pushUnsubscribe");
 async function pushTest(request, env) {
   const user = await authed(request, env, true);
   if (isResponse(user)) return user;
-  const denied = driverOnly(user);
+  const denied = alertUserOnly(user);
   if (denied) return denied;
   if (!vapidConfigured(env)) return fail(503, "Ride alerts are not set up yet.");
   if (!await limitHit(env, "pushtest:" + user.userId, 6, 10 * 60 * 1e3)) return fail(429, "Too many test alerts. Try again in a few minutes.");
@@ -7314,6 +7436,7 @@ import { verifyStripeSignature, HANDLED_EVENTS, subStatusToBilling, refsOf, paid
 import { usCanadaE164, onMyWayMessage, arrivedMessage, sendBlandSms, textingProblem, recipientProblem, smsMode } from "./sms.js";
 import { meetingPointForArrived } from "./progress-nav.js";
 import { readAddons, storedAddons, addonTotalCents, addonTextLines, qrSvgOf, invoiceLinkMessage, reviewMessage, readReviewUrl, buildInvoicePdf } from "./invoice-extras.js";
+import { buildFeed, FEED_TOKEN_RE, FEED_DAYS_BACK, FEED_DAYS_AHEAD, FEED_MAX_RIDES } from "./calendar-feed.js";
 import { readSchedule, parseDayList, matchDate, pendingOccurrences, describeSchedule, monthEndNote, todayInZone, addDays, shortDate, MAX_LOOKAHEAD_DAYS } from "./schedules.js";
 import { bookingShortName, applyBookingPageHtml } from "./booking-shell.js";
 import { publicWebsiteUrl } from "./public-website.js";
@@ -7582,6 +7705,8 @@ var index_default = {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
       return handleApi(request, env);
     }
+    const cal = /^\/cal\/([A-Za-z0-9_-]{1,64})\.ics$/.exec(url.pathname);
+    if (cal) return serveCalendarFeed(request, env, cal[1]);
     return serveShell(request, env);
   },
   async scheduled(controller, env, ctx) {

@@ -688,3 +688,7 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .extra-row .extra-remove { padding: 4px 0; min-height: 40px; width: 40px; }
 .pay-qr { width: 132px; height: 132px; margin-top: 6px; background: #fff; image-rendering: pixelated; }
 @media print { .extras, .sms-box { display: none !important; } .pay-qr { width: 120px; height: 120px; } }
+/* Parity E: calendar link card */
+#cal-card input[readonly] { width: 100%; font-size: 13px; }
+#cal-card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+#cal-card .actions .btn { width: auto; flex: 1 1 140px; text-align: center; text-decoration: none; }

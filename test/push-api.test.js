@@ -116,20 +116,20 @@ test("driver ride alerts: subscribe, assign/reassign/cancel/schedule push, 410 c
     const sam = await addDriver("Sam Lee", "lake48");
     const kim = await addDriver("Kim Ortiz", "pine73");
 
-    // Config: drivers see the public key; owners do not get alerts.
+    // Config: drivers and owners see the public key (owners opt in to booking request alerts; see parity-e-api.test.js).
     const cfg = await call(worker, "/api/push/config", { session: sam.session });
     assert.equal(cfg.data.enabled, true);
     assert.equal(cfg.data.publicKey, vapid.pub);
     assert.equal(cfg.data.devices, 0);
-    assert.equal((await call(worker, "/api/push/config", { session: s })).data.enabled, false);
+    assert.equal((await call(worker, "/api/push/config", { session: s })).data.enabled, true);
+    assert.equal((await call(worker, "/api/push/config", { session: s })).data.devices, 0);
 
     const samDev = await deviceKeys();
     const kimDev = await deviceKeys();
     const sub = (dev, path) => ({ endpoint: push.origin + path, keys: { p256dh: dev.p256dh, auth: dev.auth }, platform: "android" });
-    // Guards: auth, CSRF, owner, bad service, bad keys.
+    // Guards: auth, CSRF, bad service, bad keys.
     assert.equal((await call(worker, "/api/push/subscribe", { method: "POST", body: sub(samDev, "/p/sam") })).status, 401);
     assert.equal((await call(worker, "/api/push/subscribe", { method: "POST", session: { cookie: sam.session.cookie }, body: sub(samDev, "/p/sam") })).status, 403);
-    assert.equal((await call(worker, "/api/push/subscribe", { method: "POST", session: s, body: sub(samDev, "/p/owner") })).status, 403);
     assert.equal((await call(worker, "/api/push/subscribe", { method: "POST", session: sam.session, body: { ...sub(samDev, ""), endpoint: "https://evil.example/p" } })).status, 400);
     assert.equal((await call(worker, "/api/push/subscribe", { method: "POST", session: sam.session, body: { ...sub(samDev, "/p/sam"), keys: { p256dh: "short", auth: samDev.auth } } })).status, 400);
     // Test alert before subscribing.
