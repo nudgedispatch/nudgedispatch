@@ -446,7 +446,7 @@ function shell(html) {
 // ---- Address suggestions on owner ride forms (new ride, edit ride, stops), Dec 10, 2026 ----
 // Same-origin POST /api/places/autocomplete (signed in). Quiet: errors just show no list.
 const addrSuggestSession = (() => { try { return crypto.randomUUID().replace(/-/g, ""); } catch { return "nd" + Date.now() + "sess"; } })();
-const ADDR_SUGGEST_SELECTOR = "#pickup, #dropoff, #e-pickup, #e-dropoff, .stop-edit-input";
+const ADDR_SUGGEST_SELECTOR = "#pickup, #dropoff, #e-pickup, #e-dropoff, .stop-edit-input, #cb-base";
 let addrSuggestBox = null;
 let addrSuggestFor = null;
 let addrSuggestTimer = 0;
@@ -460,7 +460,8 @@ function showAddressSuggest(input, items) {
   hideAddressSuggest();
   if (!items.length || document.activeElement !== input) return;
   const wrap = input.parentElement;
-  if (wrap && getComputedStyle(wrap).position === "static") wrap.style.position = "relative";
+  // A class, not an inline style: the strict CSP blocks inline styles.
+  if (wrap && getComputedStyle(wrap).position === "static") wrap.classList.add("addr-sugg-wrap");
   const box = document.createElement("div");
   box.className = "sugg addr-sugg";
   box.setAttribute("role", "listbox");

@@ -710,3 +710,4 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 
 /* In-app ride map */
 .ride-map img { display: block; width: 100%; height: auto; border-radius: 10px; }
+.addr-sugg-wrap { position: relative; }
