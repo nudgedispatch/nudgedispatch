@@ -1924,6 +1924,53 @@ function placesEnabled(env) {
   return String(env.PLACES_AUTOCOMPLETE || "off").toLowerCase() === "on" && !!env.GOOGLE_MAPS_SERVER_KEY;
 }
 __name(placesEnabled, "placesEnabled");
+// Dec 10, 2026: address suggestions were off everywhere in Nudge because PLACES_AUTOCOMPLETE was never set in prod.
+// When Nudge's own Places key path is off, fall back to the existing Iron Gate maps proxy (Places API (New)),
+// called server-to-server with one of its allowed browser origins. No Google key is stored for this path.
+const IG_MAPS_AUTOCOMPLETE = "https://irongate-maps.irongatevip.workers.dev/api/places/autocomplete";
+const IG_MAPS_ORIGIN = "https://book.irongatevip.com";
+async function placesSuggestions(env, q, session) {
+  q = str(q, 120);
+  if (q.length < 3) return [];
+  const tok = /^[A-Za-z0-9_-]{8,64}$/.test(session || "") ? session : crypto.randomUUID().replace(/-/g, "");
+  if (placesEnabled(env)) {
+    try {
+      const r = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": env.GOOGLE_MAPS_SERVER_KEY, "x-goog-fieldmask": "suggestions.placePrediction.text" },
+        body: JSON.stringify({ input: q, includedRegionCodes: ["us"], sessionToken: tok })
+      });
+      if (r.ok) {
+        const data = await r.json();
+        return (data.suggestions || []).map((x) => x.placePrediction && x.placePrediction.text && x.placePrediction.text.text).filter(Boolean).slice(0, 5);
+      }
+    } catch {
+    }
+  }
+  try {
+    const r = await fetch(IG_MAPS_AUTOCOMPLETE, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: IG_MAPS_ORIGIN },
+      body: JSON.stringify({ input: q, session: tok })
+    });
+    if (!r.ok) return [];
+    const data = await r.json();
+    if (!data || !data.ok) return [];
+    return (Array.isArray(data.suggestions) ? data.suggestions : []).map((x) => x && typeof x.text === "string" ? x.text.trim() : "").filter(Boolean).slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+__name(placesSuggestions, "placesSuggestions");
+// Signed-in owner/driver app: address suggestions on the new-ride and edit-ride forms. Read-only (no DB writes).
+async function postOwnerPlaces(request, env) {
+  const user = await authed(request, env, false);
+  if (isResponse(user)) return user;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  return json({ ok: true, suggestions: await placesSuggestions(env, body.q, str(body.session, 64)) });
+}
+__name(postOwnerPlaces, "postOwnerPlaces");
 // Airport side of a public booking or quote. Replaces the typed pickup or drop-off with the terminal.
 function applyAirportChoice(body, settings, vehicleName) {
   const choice = readAirportChoice(body, settings.airports, vehicleClassOf(vehicleName));
@@ -1962,7 +2009,8 @@ async function getPublicBook(request, env, slug) {
     quotes: await publicQuoteInfo(env, company.id, settings),
     airports: publicAirportInfo(settings.airports),
     capacities: settings.capacities,
-    places: placesEnabled(env),
+    // Suggestions are always offered now: Nudge's Places key when PLACES_AUTOCOMPLETE=on, else the Iron Gate maps proxy.
+    places: true,
     // Only while assisted booking is on AND still paid (checked now, not remembered) and the chat Worker is configured.
     ...(assistedActive(company) && assistedChatOrigin(env) ? { assistedBooking: { enabled: true, chatUrl: assistedChatOrigin(env) + "/api/chat", config: await loadAssistedConfig(env, company.id) } } : {})
   });
@@ -2859,22 +2907,10 @@ async function postPublicPlaces(request, env, slug) {
   const body = await readPublicJson(request);
   if (isResponse(body)) return body;
   const q = str(body.q, 120);
-  if (!placesEnabled(env) || q.length < 3) return json({ ok: true, suggestions: [] });
+  if (q.length < 3) return json({ ok: true, suggestions: [] });
   const ipHash = await sha256Hex("book-ip:" + clientIp(request));
   if (!await limitHit(env, "pip:" + ipHash, 200, 15 * 60 * 1e3) || !await limitHit(env, "pco:" + company.id, 3e3, 24 * 60 * 60 * 1e3)) return json({ ok: true, suggestions: [] });
-  try {
-    const r = await fetch("https://places.googleapis.com/v1/places:autocomplete", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": env.GOOGLE_MAPS_SERVER_KEY, "x-goog-fieldmask": "suggestions.placePrediction.text" },
-      body: JSON.stringify({ input: q, includedRegionCodes: ["us"], sessionToken: str(body.session, 64) || void 0 })
-    });
-    if (!r.ok) return json({ ok: true, suggestions: [] });
-    const data = await r.json();
-    const suggestions = (data.suggestions || []).map((s) => s.placePrediction && s.placePrediction.text && s.placePrediction.text.text).filter(Boolean).slice(0, 5);
-    return json({ ok: true, suggestions });
-  } catch {
-    return json({ ok: true, suggestions: [] });
-  }
+  return json({ ok: true, suggestions: await placesSuggestions(env, q, str(body.session, 64)) });
 }
 __name(postPublicPlaces, "postPublicPlaces");
 // Cron: watch flights for airport pickups and alert the assigned driver on any change.
@@ -3348,6 +3384,7 @@ async function handleApi(request, env) {
     if (clientMatch && method === "DELETE") return deleteClient(request, env, clientMatch[1]);
     const clientRestore = /^\/api\/clients\/([0-9a-f-]{36})\/restore$/.exec(path);
     if (clientRestore && method === "POST") return restoreClient(request, env, clientRestore[1]);
+    if (path === "/api/places/autocomplete" && method === "POST") return postOwnerPlaces(request, env);
     if (path === "/api/calendar-feed" && method === "GET") return calendarFeedStatus(request, env);
     if (path === "/api/calendar-feed" && method === "POST") return calendarFeedCreate(request, env);
     if (path === "/api/calendar-feed" && method === "DELETE") return calendarFeedRevoke(request, env);
