@@ -1970,7 +1970,7 @@ async function postPublicBook(request, env, slug) {
   if (ret.error) return fail(400, ret.error);
   // Server-side estimate only. Any price fields in the request body are ignored.
   // A trip with stops gets no automatic estimate: the operator prices it on approval.
-  const q = sheet && !stops.length ? await quoteTrip(env, request, company.id, sheet, trip) : null;
+  const q = sheet && !stops.length ? await quoteTrip(env, request, company.id, sheet, trip, true) : null;
   const quoted = q && q.available ? q : null;
   const now = Date.now();
   const existingClients = await env.DB.prepare("SELECT id, name, phone, email, notes FROM clients WHERE company_id = ? LIMIT 500").bind(company.id).all();
@@ -2207,6 +2207,15 @@ async function loadRateSheet(env, companyId) {
   return { enabled: !!row.enabled, sheet, updatedAt: row.updated_at };
 }
 __name(loadRateSheet, "loadRateSheet");
+// Owner switch "Use distance pricing on the booking page" (like Iron Gate CRM More). Stored inside the
+// company's rate_sheets.sheet_json as distancePricing: false. Missing = on, so existing companies keep
+// today's booking-page prices. Off: the booking page gives no road-distance price for one-way/round trips
+// (the rider sees "Price on request"); flat fares and hourly estimates are unchanged. The owner's
+// "Try a quote" is not affected.
+function distancePricingOn(sheet) {
+  return !(sheet && sheet.distancePricing === false);
+}
+__name(distancePricingOn, "distancePricingOn");
 async function getRateSheet(request, env) {
   const user = await authed(request, env, false);
   if (isResponse(user)) return user;
@@ -2218,7 +2227,8 @@ async function getRateSheet(request, env) {
     enabled: !!(saved && saved.enabled),
     rateSheet: saved && saved.sheet ? sheetForEditor(saved.sheet) : null,
     updatedAt: saved ? saved.updatedAt : null,
-    distanceLookup: routingProvider(env, request) !== "none"
+    distanceLookup: routingProvider(env, request) !== "none",
+    distancePricing: distancePricingOn(saved && saved.sheet)
   });
 }
 __name(getRateSheet, "getRateSheet");
@@ -2232,12 +2242,17 @@ async function putRateSheet(request, env) {
   const enabled = body.enabled === true;
   const parsed = validateRateSheet(body.rateSheet);
   if (parsed.error) return fail(400, parsed.error);
+  // Keep the stored distance-pricing switch unless this save sends it.
+  const previous = await loadRateSheet(env, user.companyId);
+  let distancePricing = distancePricingOn(previous && previous.sheet);
+  if (typeof body.distancePricing === "boolean") distancePricing = body.distancePricing;
+  if (!distancePricing) parsed.sheet.distancePricing = false;
   const now = Date.now();
   await env.DB.prepare(
     `INSERT INTO rate_sheets (company_id, enabled, sheet_json, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(company_id) DO UPDATE SET enabled = excluded.enabled, sheet_json = excluded.sheet_json, updated_at = excluded.updated_at`
   ).bind(user.companyId, enabled ? 1 : 0, JSON.stringify(parsed.sheet), now).run();
-  return json({ ok: true, enabled, rateSheet: sheetForEditor(parsed.sheet), updatedAt: now, distanceLookup: routingProvider(env, request) !== "none" });
+  return json({ ok: true, enabled, rateSheet: sheetForEditor(parsed.sheet), updatedAt: now, distanceLookup: routingProvider(env, request) !== "none", distancePricing });
 }
 __name(putRateSheet, "putRateSheet");
 function readTrip(body, sheet) {
@@ -2331,10 +2346,17 @@ async function routeMiles(env, request, companyId, pickup, dropoff) {
   return result;
 }
 __name(routeMiles, "routeMiles");
-async function quoteTrip(env, request, companyId, sheet, trip) {
+// bookingPage: true for the public booking page (quote and submit), which honours the owner's
+// distance-pricing switch. The owner's Try a quote passes false.
+const DISTANCE_OFF_MESSAGE = "Send the request and the operator will confirm the price.";
+async function quoteTrip(env, request, companyId, sheet, trip, bookingPage = false) {
   if (!sheet || !trip.vehicle) return null;
   const req = { tripType: trip.tripType || "one-way", vehicle: trip.vehicle, pickup: trip.pickup, dropoff: trip.dropoff, hours: trip.hours, passengers: trip.passengers };
-  const route = needsDistance(sheet, req) ? await routeMiles(env, request, companyId, trip.pickup, trip.dropoff) : null;
+  const wantsDistance = needsDistance(sheet, req);
+  if (bookingPage && wantsDistance && !distancePricingOn(sheet)) {
+    return { available: false, reason: "distance-off", message: DISTANCE_OFF_MESSAGE };
+  }
+  const route = wantsDistance ? await routeMiles(env, request, companyId, trip.pickup, trip.dropoff) : null;
   return computeQuote(sheet, req, route);
 }
 __name(quoteTrip, "quoteTrip");
@@ -2382,7 +2404,7 @@ async function postPublicQuote(request, env, slug) {
   const placed = applyAirportChoice(body, settings, vehicleRow ? vehicleRow.name : "");
   if (placed.error) return json({ ok: true, quote: null });
   const trip = readTrip({ ...body, pickup: placed.pickup, dropoff: placed.dropoff, vehicle: vehicleRow ? vehicleRow.id : "" }, saved.sheet);
-  const q = await quoteTrip(env, request, company.id, saved.sheet, trip);
+  const q = await quoteTrip(env, request, company.id, saved.sheet, trip, true);
   return json({ ok: true, quote: quoteView(q, publicCompanyName(company)), pickup: placed.pickup, dropoff: placed.dropoff });
 }
 __name(postPublicQuote, "postPublicQuote");

@@ -2789,6 +2789,7 @@ function rsToServer(rs) {
       roundTo: Number(rs.roundTo),
       maxMiles: rs.maxMiles,
     },
+    distancePricing: rs.distancePricing !== false,
   };
 }
 
@@ -2835,6 +2836,8 @@ function rsEditorHtml(rs, distanceOn) {
       <label class="switch"><input type="checkbox" data-path="enabled"${rs.enabled ? " checked" : ""}> Show instant estimates on my booking page</label>
       <p class="sub">Clients see an estimate with a short breakdown before they send a request. You still set the final price when you approve. Nothing is charged.</p>
       ${distanceOn ? "" : `<p class="note">Road-distance pricing is off until a maps key is added. Flat fares and hourly rates still give estimates; other trips show \u201cPrice on request\u201d and still come through.</p>`}
+      <label class="switch" style="margin-top:12px"><input type="checkbox" data-path="distancePricing"${rs.distancePricing !== false ? " checked" : ""}> Use distance pricing on the booking page</label>
+      <p class="sub">On: one-way and round trips that aren't a flat fare get a price by road miles. Off: those trips show \u201cPrice on request\u201d on your booking page, and you confirm the fare. Flat fares and hourly estimates still show.</p>
     </section>
     <section class="card">
       <h2>Vehicles</h2>
@@ -3074,6 +3077,7 @@ async function renderRateSheet(gen) {
   if (!result.data.ok) { box.textContent = result.data.error || "Could not load your rates."; return; }
   const distanceOn = !!result.data.distanceLookup;
   let rs = rsFromServer(result.data.enabled, result.data.rateSheet);
+  rs.distancePricing = result.data.distancePricing !== false;
   const draw = () => {
     box.classList.remove("muted");
     box.innerHTML = rsEditorHtml(rs, distanceOn);
@@ -3097,6 +3101,7 @@ async function renderRateSheet(gen) {
         if (gen !== renderGen) return;
         if (!saved.data.ok) { formError(saved.data.error || "Could not save your rates."); return; }
         rs = rsFromServer(saved.data.enabled, saved.data.rateSheet);
+        rs.distancePricing = saved.data.distancePricing !== false;
         draw();
         formError(rs.enabled ? "Saved. Clients now see estimates on your booking page." : "Saved. Estimates stay hidden until you turn them on.");
         document.querySelector("#err").style.color = "var(--green)";
