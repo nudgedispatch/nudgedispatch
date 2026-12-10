@@ -680,6 +680,8 @@
         const my = ++seq;
         const r = await api("/api/public/book/" + encodeURIComponent(slug) + "/places", { method: "POST", body: { q, session: sessionToken } }).catch(() => null);
         if (my !== seq || !r || !r.data.ok) return;
+        // Late responses after the rider moved on must not reopen the list.
+        if (document.activeElement !== input) { box.classList.add("hidden"); return; }
         box.innerHTML = "";
         (r.data.suggestions || []).forEach((s) => {
           const b = document.createElement("button");
