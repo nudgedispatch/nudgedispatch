@@ -50,6 +50,11 @@ export interface NudgeEnv {
   CANCEL_NOTIFY_TO?: string;
   CANCEL_NOTIFY_FROM?: string;
   RESEND_API_KEY?: string;
+  /** Concierge admin invite email: sender (defaults to CANCEL_NOTIFY_FROM, then Resend test sender). "off" in CONCIERGE_INVITE_EMAIL turns emailing off. */
+  CONCIERGE_INVITE_FROM?: string;
+  CONCIERGE_INVITE_EMAIL?: string;
+  /** Tests only (localhost): stand-in for api.resend.com. */
+  CB_RESEND_TEST?: string;
   /** Override Turnstile siteverify URL (tests). */
   TURNSTILE_VERIFY_URL?: string;
   /** PayPal invoicing: off (default, hidden) | mock (preview, no network) | sandbox | live. */

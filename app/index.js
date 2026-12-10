@@ -816,6 +816,7 @@ function profileFromRow(userId, row, env) {
       role: "platform_admin",
       accountKind: "",
       platformAdmin: true,
+      conciergeAdmin: true,
       suspended: false
     };
   }
@@ -828,6 +829,7 @@ function profileFromRow(userId, row, env) {
     role: row.member_role === "driver" ? "driver" : "owner",
     accountKind: row.company_kind === "fleet" ? "fleet" : "individual",
     platformAdmin: false,
+    conciergeAdmin: row.member_role !== "driver" && isListedPlatformAdmin(env, row.email),
     suspended: row.company_status !== "active"
   };
 }
@@ -921,6 +923,7 @@ async function currentUser(request, env) {
     role: profile.role,
     accountKind: profile.accountKind,
     platformAdmin: profile.platformAdmin,
+    conciergeAdmin: profile.conciergeAdmin === true,
     // Billing access for the company (never applies to the platform admin, who has no company).
     access: profile.platformAdmin ? billingAccess(null) : withCustomer(billingAccess(row, Date.now()), row)
   };
@@ -1336,6 +1339,7 @@ function publicUser(user) {
     role: user.role,
     accountKind: user.accountKind,
     platformAdmin: user.role === "platform_admin",
+    conciergeAdmin: user.conciergeAdmin === true,
     access: accessJson(user)
   };
 }
@@ -3279,6 +3283,8 @@ const CB_DEPS = {
 // Part C hooks: driver picker, favorites, busy-driver rule, commission ledger.
 const CB_EXTRAS = makeCbExtras(CB_DEPS);
 Object.assign(CB_DEPS, { cbSearchExtras: CB_EXTRAS.cbSearchExtras, cbCheckDriver: CB_EXTRAS.cbCheckDriver, cbPickDriver: CB_EXTRAS.cbPickDriver, cbInboxExtras: CB_EXTRAS.cbInboxExtras, cbRoster: CB_EXTRAS.rosterFor });
+// Concierge admin page (signed-in platform admin or allowlisted owner; see app/concierge-admin-api.js).
+const CAD_DEPS = { ...CB_DEPS, requireUser, requireCsrf, placesSuggestions };
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
 async function handleApi(request, env) {
   const url = new URL(request.url);
@@ -3316,6 +3322,18 @@ async function handleApi(request, env) {
     const adminCbStatusMatch = /^\/api\/admin\/concierge\/concierges\/([0-9a-f-]{36})\/status$/.exec(path);
     if (adminCbStatusMatch && method === "POST") return adminCbConciergeStatus(request, env, CB_DEPS, adminCbStatusMatch[1]);
     if (path === "/api/admin/concierge/settings" && (method === "GET" || method === "PUT")) return adminCbSettings(request, env, CB_DEPS);
+    // Concierge admin page: guarded in the module (platform admin or an owner on the PLATFORM_ADMIN_EMAILS list), never the admin token.
+    if (path === "/api/concierge-admin/me" && method === "GET") return cadMe(request, env, CAD_DEPS);
+    if (path === "/api/concierge-admin/overview" && method === "GET") return cadOverview(request, env, CAD_DEPS);
+    if (path === "/api/concierge-admin/requests" && method === "GET") return cadRequests(request, env, CAD_DEPS);
+    if (path === "/api/concierge-admin/places" && method === "POST") return cadPlaces(request, env, CAD_DEPS);
+    if (path === "/api/concierge-admin/hotels" && method === "POST") return cadHotelCreate(request, env, CAD_DEPS);
+    const cadHotel = /^\/api\/concierge-admin\/hotels\/([0-9a-f-]{36})(\/status|\/concierges)?$/.exec(path);
+    if (cadHotel && !cadHotel[2] && method === "PUT") return cadHotelUpdate(request, env, CAD_DEPS, cadHotel[1]);
+    if (cadHotel && cadHotel[2] === "/status" && method === "POST") return cadHotelStatus(request, env, CAD_DEPS, cadHotel[1]);
+    if (cadHotel && cadHotel[2] === "/concierges" && method === "POST") return cadConciergeCreate(request, env, CAD_DEPS, cadHotel[1]);
+    const cadPerson = /^\/api\/concierge-admin\/concierges\/([0-9a-f-]{36})\/(invite|cancel|status)$/.exec(path);
+    if (cadPerson && method === "POST") return (cadPerson[2] === "invite" ? cadConciergeInvite : cadPerson[2] === "cancel" ? cadConciergeCancel : cadConciergeStatus)(request, env, CAD_DEPS, cadPerson[1]);
     if (path === "/api/concierge-network" && method === "GET") return getCbNetwork(request, env, CB_DEPS);
     if (path === "/api/concierge-network" && method === "PUT") return putCbNetwork(request, env, CB_DEPS);
     if (path === "/api/concierge/search" && method === "POST") return cbSearch(request, env, CB_DEPS);
@@ -7564,6 +7582,7 @@ import appCss from "./app.css";
 import appJsMain from "./client-app.txt";
 import tripReportJs from "./client-trip-report.txt";
 import conciergeOwnerJs from "./client-concierge-owner.txt";
+import conciergeAdminJs from "./client-concierge-admin.txt";
 import signupHtml from "./signup.html";
 import signupJs from "./client-signup.txt";
 import swJs from "./client-sw.txt";
@@ -7621,6 +7640,7 @@ import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirpo
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";
 import { tripPoints, freshDriverFix, staticMapQuery, mapCacheId, isImageResponse } from "./ride-map.js";
 import { readStops, stopsToStored, parseStoredStops, stopLines, stopsCell, STOPS_PRICE_MESSAGE } from "./stops.js";
+import { adminMe as cadMe, adminOverview as cadOverview, adminHotelCreate as cadHotelCreate, adminHotelUpdate as cadHotelUpdate, adminHotelStatus as cadHotelStatus, adminConciergeCreate as cadConciergeCreate, adminConciergeInvite as cadConciergeInvite, adminConciergeCancel as cadConciergeCancel, adminConciergeStatus as cadConciergeStatus, adminRequests as cadRequests, adminPlaces as cadPlaces } from "./concierge-admin-api.js";
 import { cbReady, cbStatus, cbLogin, cbLogout, cbMe, cbSetup, adminCbHotel, adminCbConcierge, adminCbConciergeStatus, adminCbSettings, getCbNetwork, putCbNetwork } from "./concierge-api.js";
 import conciergeHtml from "./concierge.html";
 import conciergeJs from "./client-concierge.txt";
@@ -7636,7 +7656,7 @@ var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cl
 const bookJs = bookJsMain + "\n;\n" + bookCanvasJs;
 // The page script plus the trip report screens (client-trip-report.txt), served together as /app.js.
 // ...plus the concierge network card and concierge requests (client-concierge-owner.txt).
-const appJs = appJsMain + "\n;\n" + tripReportJs + "\n;\n" + conciergeOwnerJs;
+const appJs = appJsMain + "\n;\n" + tripReportJs + "\n;\n" + conciergeOwnerJs + "\n;\n" + conciergeAdminJs;
 var FILES = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },

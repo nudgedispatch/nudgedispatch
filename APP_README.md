@@ -71,6 +71,8 @@ Set these on the Worker host. Do not commit values.
 | `BLAND_FROM_NUMBER` | plain text | Bland sending number |
 | `SMS_MODE` | plain text | `off` (default here), `test`, or `live` |
 | `SMS_TEST_ALLOWLIST` | plain text | Comma-separated +1 numbers used only when `SMS_MODE` is `test` |
+| `CONCIERGE_INVITE_FROM` | plain text | Optional sender for concierge invite emails (Concierge admin page). Defaults to `CANCEL_NOTIFY_FROM`, then Resend's test sender, which only reaches the Resend account owner. Uses `RESEND_API_KEY`; without it the page offers copy and share only |
+| `CONCIERGE_INVITE_EMAIL` | plain text | `off` hides the "email the link" option even when `RESEND_API_KEY` is set |
 | `GOOGLE_MAPS_SERVER_KEY` | secret | Google Routes API for distance quotes. Omit to skip distance lookup |
 | `PLACES_AUTOCOMPLETE` | plain text | `on` shows address suggestions on the booking page through the Worker (`/api/public/book/<slug>/places`, Places API (New) on `GOOGLE_MAPS_SERVER_KEY`). Default off. The key needs Places API (New) enabled |
 | `FLIGHT_DATA_PROVIDER` | plain text | `aeroapi` (FlightAware AeroAPI) turns on flight alerts for airport pickups. Default off |
@@ -167,3 +169,9 @@ Turnstile: set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. If the secret is
 - Secrets: `VAPID_PUBLIC_KEY` (65-byte uncompressed P-256 point, base64url) and `VAPID_PRIVATE_KEY` (32-byte d, base64url). Optional var `VAPID_SUBJECT` (default `https://nudgedispatch.com`). Without the keys the feature is hidden. `PUSH_TEST_ENDPOINT_ORIGIN` is for local tests only.
 - Sound source: `scripts/sounds/make-ride-alert.py` (original synthesized chime + Kokoro-82M TTS, Apache-2.0), sources in `app/sounds/source/`.
 - Tests: `test/push.test.js` (RFC 8291 vectors, VAPID JWT), `test/push-api.test.js` (mock push service), `scripts/e2e/driver-alerts.mjs` (browser opt-in, assign, service worker push, banner + sound).
+
+## Concierge admin (Dec 10, 2026)
+
+`#/concierge-admin` (More > Admin, or Accounts for a platform admin session) lets Jesse add and edit hotels, invite concierges, resend or cancel invites, deactivate or reactivate people and hotels, and see commission record totals and recent requests. Routes are `/api/concierge-admin/*` in `app/concierge-admin-api.js`.
+
+Access is decided on the server for every route: a signed-in platform admin session, or a signed-in company owner whose email is in the `PLATFORM_ADMIN_EMAILS` allowlist. Anyone else gets 404 (signed out: 401). The admin token is not accepted here. Actions are written to `admin_audit` as `cb.admin.*` (ids only: never links, tokens or email addresses). Setup links are shown once, can be emailed through Resend, and are otherwise copied or shared from the page. Migration `0031_concierge_hotel_contact.sql` adds optional hotel contact columns; the page works without it.

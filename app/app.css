@@ -711,3 +711,12 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 /* In-app ride map */
 .ride-map img { display: block; width: 100%; height: auto; border-radius: 10px; }
 .addr-sugg-wrap { position: relative; }
+
+/* Concierge admin (Dec 10, 2026). Classes only: the strict CSP blocks inline styles. */
+.cad-link-btn { display: block; text-align: center; text-decoration: none; line-height: 1.2; }
+.cad-url { width: 100%; margin: 8px 0; font-size: 14px; }
+.cad-actions { flex-wrap: wrap; }
+.cad-actions .btn { flex: 1 1 140px; margin: 0; }
+.cad-hotel { text-decoration: none; }
+.cad-mail { margin-top: 8px; }
+.cad-person .row, .cad-hotel .row { align-items: flex-start; }
