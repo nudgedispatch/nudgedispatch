@@ -446,7 +446,7 @@ function shell(html) {
 // ---- Address suggestions on owner ride forms (new ride, edit ride, stops), Dec 10, 2026 ----
 // Same-origin POST /api/places/autocomplete (signed in). Quiet: errors just show no list.
 const addrSuggestSession = (() => { try { return crypto.randomUUID().replace(/-/g, ""); } catch { return "nd" + Date.now() + "sess"; } })();
-const ADDR_SUGGEST_SELECTOR = "#pickup, #dropoff, #e-pickup, #e-dropoff, .stop-edit-input, #cb-base";
+const ADDR_SUGGEST_SELECTOR = "#pickup, #dropoff, #e-pickup, #e-dropoff, .stop-edit-input, #cb-base, #cad-address, #cad-e-address";
 let addrSuggestBox = null;
 let addrSuggestFor = null;
 let addrSuggestTimer = 0;
@@ -492,7 +492,7 @@ document.addEventListener("input", (event) => {
   const q = input.value.trim();
   if (q.length < 3) { hideAddressSuggest(); return; }
   addrSuggestTimer = setTimeout(async () => {
-    const r = await api("/api/places/autocomplete", { method: "POST", body: { q, session: addrSuggestSession } }).catch(() => null);
+    const r = await api(input.id.startsWith("cad-") ? "/api/concierge-admin/places" : "/api/places/autocomplete", { method: "POST", body: { q, session: addrSuggestSession } }).catch(() => null);
     if (my !== addrSuggestSeq || !r || !r.data || !r.data.ok) return;
     showAddressSuggest(input, (r.data.suggestions || []).filter((t) => typeof t === "string" && t));
   }, 250);
@@ -2876,6 +2876,7 @@ async function renderSettings(gen) {
     ${state.me.role === "owner" ? `<section class="card" id="assisted-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<div id="alerts-top"></div><div id="alerts"></div><section class="card" id="cal-card" hidden></section>` : ""}
     ${state.me.role === "owner" ? `<section class="card cbx" id="cb-card" hidden></section>` : ""}
+    ${state.me.conciergeAdmin ? `<section class="card" id="cad-entry"><h2>Admin</h2><p class="sub">Concierge hotels and invites. Only platform admins see this.</p><a class="btn ghost full cad-link-btn" href="#/concierge-admin">Concierge admin</a></section>` : ""}
     <p class="note">Invoices are never sent automatically. Email and Text on an invoice open your own mail or messages app so you send it yourself. If you have the texting add-on, "Text invoice link from Nudge" sends a link only when you tap it, after showing you the text.</p>
     <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen.</p>
     ${state.me.role === "owner" ? accountCardHtml() : ""}
@@ -3227,6 +3228,7 @@ async function renderAdmin(gen) {
       <button class="btn full" type="submit">Create setup link</button>
       <div id="inv-once"></div>
     </form>
+    <section class="card" id="cad-entry"><h2>Concierge admin</h2><p class="sub">Add hotels, invite concierges and see their activity.</p><a class="btn ghost full cad-link-btn" href="#/concierge-admin">Open concierge admin</a></section>
     <section class="card" id="billing-status"><h2 id="billing-title">Billing (Stripe test mode)</h2><p class="sub" id="billing-line">Checking…</p>
       <button class="btn ghost full" type="button" id="sms-meter">Set up texting meter (one time)</button><p class="err" id="billing-msg"></p></section>
     <div id="accounts" class="muted">Loading…</div>
@@ -4899,7 +4901,7 @@ async function route() {
   setTag();
   paintGear();
   if (name === "where" && id) return renderWhere(id, gen);
-  if (state.me && state.me.platformAdmin && name !== "admin" && name !== "login" && name !== "start") {
+  if (state.me && state.me.platformAdmin && name !== "admin" && name !== "concierge-admin" && name !== "login" && name !== "start") {
     location.hash = "#/admin";
     return;
   }
@@ -4912,6 +4914,11 @@ async function route() {
     if (id === "brand" && /^[0-9a-f-]{36}$/.test(adminParts[2] || "")) return renderBrandSettings(gen, adminParts[2]);
     if (id === "company") return renderAdminCompany(gen, adminParts[2] || "");
     return renderAdmin(gen);
+  }
+  if (name === "concierge-admin") {
+    if (!state.me) return renderLogin();
+    if (!state.me.conciergeAdmin) { location.hash = "#/rides"; return; }
+    return renderConciergeAdmin(gen, /^[0-9a-f-]{36}$/.test(id) ? id : "");
   }
   if (billingLocked() && name !== "login" && name !== "start" && name !== "welcome") return renderLocked();
   if (state.me && state.me.role === "driver" && name !== "rides" && name !== "documents" && name !== "trips" && name !== "login" && name !== "start") {

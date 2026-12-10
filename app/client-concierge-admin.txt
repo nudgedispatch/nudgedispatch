@@ -1,0 +1,234 @@
+// ---------- Concierge admin (platform admin, or an owner on the platform admin allowlist) ----------
+// Appended to /app.js. Route #/concierge-admin (hotels) and #/concierge-admin/<hotelId>. Server: app/concierge-admin-api.js.
+// Setup links exist only in memory on this screen: shown once after they are made, never saved or written to the URL.
+
+const CAD = { data: null };
+
+function cadBackHref() {
+  return state.me && state.me.platformAdmin ? "#/admin" : "#/settings";
+}
+function cadWhen(ms) {
+  return ms ? when(ms) : "Never";
+}
+function cadStatusBadge(status) {
+  const cls = status === "active" ? "active" : status === "invited" ? "requested" : "cancelled";
+  return `<span class="badge ${cls}">${esc(status === "invited" ? "Invited" : status === "active" ? "Active" : "Deactivated")}</span>`;
+}
+function cadMsg(el, text, ok) {
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("ok", !!ok);
+}
+async function cadLoad() {
+  const r = await api("/api/concierge-admin/overview");
+  if (!r.data.ok) return { error: r.data.error || "Could not load." };
+  CAD.data = r.data;
+  return r.data;
+}
+
+async function cadCopy(text, input) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      input.focus();
+      input.select();
+      return document.execCommand("copy");
+    } catch { return false; }
+  }
+}
+
+// The one-time link: copy, share sheet, and (when the server emailed it) a note. result = server response.
+function cadShowLink(host, result, name) {
+  host.hidden = false;
+  host.className = "cad-link";
+  host.innerHTML = `<p class="sub">${result.emailed ? "Emailed. " : ""}This setup link works once and expires in 7 days. It is shown only now; make a new one if you lose it.</p>
+    ${result.emailNote ? `<p class="note">${esc(result.emailNote)}</p>` : ""}
+    <input class="cad-url" readonly aria-label="Setup link" value="${esc(result.setupUrl)}">
+    <div class="pend-actions cad-actions"><button class="btn" type="button" data-cad-copy>Copy link</button>${navigator.share ? `<button class="btn ghost" type="button" data-cad-share>Share link</button>` : ""}</div>
+    <p class="err" data-cad-linkmsg role="status"></p>`;
+  const input = host.querySelector(".cad-url");
+  const note = host.querySelector("[data-cad-linkmsg]");
+  host.querySelector("[data-cad-copy]").onclick = async () => cadMsg(note, (await cadCopy(result.setupUrl, input)) ? "Link copied." : "Could not copy. Press and hold the link to copy it.", true);
+  const share = host.querySelector("[data-cad-share]");
+  if (share) share.onclick = async () => {
+    try { await navigator.share({ title: "Nudge Dispatch concierge invite", text: `${name ? name + ", your" : "Your"} Nudge Dispatch concierge invite:`, url: result.setupUrl }); cadMsg(note, "Shared.", true); }
+    catch (e) { if (!e || e.name !== "AbortError") cadMsg(note, "Sharing did not work. Use Copy link.", false); }
+  };
+}
+
+async function renderConciergeAdmin(gen, hotelId) {
+  setTabs(!(state.me && state.me.platformAdmin));
+  shell(`<p class="muted"><a class="admin-back" href="${hotelId ? "#/concierge-admin" : cadBackHref()}">\u2190 ${hotelId ? "All hotels" : state.me.platformAdmin ? "Accounts" : "More"}</a></p><h1>Concierge admin</h1><div id="cad" class="muted">Loading\u2026</div>`);
+  const d = await cadLoad();
+  if (gen !== renderGen) return;
+  const box = document.querySelector("#cad");
+  if (!box) return;
+  box.className = "";
+  if (d.error) { box.innerHTML = `<p class="err">${esc(d.error)}</p>`; return; }
+  if (hotelId) return cadHotelView(box, d, hotelId, gen);
+  cadListView(box, d);
+}
+
+function cadHotelFields(prefix, h, d) {
+  return `<label class="full">Hotel name<input id="${prefix}-name" maxlength="120" required autocomplete="off" value="${esc(h ? h.name : "")}"></label>
+    <label class="full">Address<input id="${prefix}-address" maxlength="200" required autocomplete="off" placeholder="e.g. 400 Avalon Blvd, Alpharetta, GA" value="${esc(h ? h.address : "")}"><span class="sub">The default pickup. Pick a suggestion so it lands on the map.</span></label>
+    ${d.contactReady ? `<label class="full">Contact name<input id="${prefix}-cname" maxlength="80" autocomplete="off" value="${esc(h ? h.contactName : "")}"></label>
+    <label class="full">Contact email<input id="${prefix}-cemail" type="email" maxlength="120" autocomplete="off" value="${esc(h ? h.contactEmail : "")}"></label>
+    <label class="full">Contact phone<input id="${prefix}-cphone" type="tel" maxlength="30" autocomplete="off" value="${esc(h ? h.contactPhone : "")}"></label>` : `<p class="sub">Hotel contact fields turn on after a small database update.</p>`}`;
+}
+function cadHotelBody(prefix, d) {
+  const v = (id) => { const el = document.querySelector(`#${prefix}-${id}`); return el ? el.value.trim() : undefined; };
+  const body = { name: v("name"), address: v("address") };
+  if (d.contactReady) { body.contactName = v("cname"); body.contactEmail = v("cemail"); body.contactPhone = v("cphone"); }
+  return body;
+}
+
+function cadListView(box, d) {
+  const total = d.hotels.length;
+  const ADDSEC = `    <section class="card" id="cad-add-card"><h2>Add a hotel</h2>
+      <form id="cad-add" class="stack">${cadHotelFields("cad", null, d)}
+      <p class="err" id="cad-add-msg" role="alert"></p>
+      <button class="btn full" type="submit">Add hotel</button></form></section>`;
+  box.innerHTML = `<p class="note">Hotels and the concierges who book rides for them. ${d.email.ready ? "Setup links can be emailed, copied or shared." : "Setup links are copied or shared from your phone; email is not set up."}</p>
+    ${total ? "" : ADDSEC}
+    <h2>Hotels (${total})</h2>
+    <div id="cad-hotels">${total ? d.hotels.map((h) => {
+      const active = h.concierges.filter((c) => c.status === "active").length;
+      const invited = h.concierges.filter((c) => c.status === "invited").length;
+      return `<a class="list-btn cad-hotel" href="#/concierge-admin/${esc(h.id)}" data-cad-hotel="${esc(h.id)}">
+        <div class="row"><span class="title">${esc(h.name)}</span>${cadStatusBadge(h.status === "active" ? "active" : "deactivated")}</div>
+        <div class="sub">${esc(h.address)}</div>
+        <div class="sub">${esc(active)} active · ${esc(invited)} invited · commission this month ${esc(money(h.ledger.monthCommissionCents))}</div></a>`;
+    }).join("") : `<p class="sub">No hotels yet. Add the first one above.</p>`}</div>
+    ${total ? ADDSEC : ""}
+    <h2>Recent requests</h2><div id="cad-recent" class="muted">Loading\u2026</div>`;
+  const form = box.querySelector("#cad-add");
+  const msg = box.querySelector("#cad-add-msg");
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    return busy(form.querySelector("button[type=submit]"), async () => {
+      cadMsg(msg, "");
+      const r = await api("/api/concierge-admin/hotels", { method: "POST", body: cadHotelBody("cad", d) });
+      if (!r.data.ok) return cadMsg(msg, r.data.error || "Could not add the hotel.", false);
+      location.hash = "#/concierge-admin/" + r.data.hotelId;
+    });
+  };
+  cadRecent(box.querySelector("#cad-recent"), "");
+}
+
+async function cadRecent(host, hotelId) {
+  const r = await api("/api/concierge-admin/requests" + (hotelId ? "?hotelId=" + encodeURIComponent(hotelId) : ""));
+  if (!host.isConnected) return;
+  host.className = "";
+  if (!r.data.ok) { host.innerHTML = `<p class="err">${esc(r.data.error || "Could not load requests.")}</p>`; return; }
+  host.innerHTML = r.data.requests.length ? r.data.requests.map((q) => `<div class="cbx-owed"><div class="row"><span class="title">${esc(q.pickupDate)} ${esc(q.pickupTime)}</span><span class="badge ${q.status === "accepted" ? "active" : q.status === "sent" ? "requested" : "cancelled"}">${esc(q.status)}</span></div>
+      <div class="sub">${esc(q.concierge)} · ${esc(q.hotel)} \u2192 ${esc(q.company || "company")}${q.cents != null ? " · " + esc(money(q.cents)) : ""}</div></div>`).join("") : `<p class="sub">No requests yet.</p>`;
+}
+
+function cadPersonHtml(c) {
+  const stats = `${c.requests.total} request${c.requests.total === 1 ? "" : "s"} · ${c.requests.accepted} accepted · ${c.requests.last30} in 30 days`;
+  const sign = c.status === "invited" ? (c.inviteExpired ? "Invite expired" : "Invite waiting") : `Last sign-in: ${cadWhen(c.lastSignInAt)}`;
+  const actions = c.status === "invited"
+    ? `<button class="btn" type="button" data-cad-invite="${esc(c.id)}">New link</button><button class="btn danger" type="button" data-cad-cancel="${esc(c.id)}">Cancel invite</button>`
+    : c.status === "active"
+      ? `<button class="btn ghost" type="button" data-cad-invite="${esc(c.id)}">Password reset link</button>${c.invitePending ? `<button class="btn ghost" type="button" data-cad-cancel="${esc(c.id)}">Cancel link</button>` : ""}<button class="btn danger" type="button" data-cad-status="${esc(c.id)}" data-to="deactivated">Deactivate</button>`
+      : `<button class="btn" type="button" data-cad-status="${esc(c.id)}" data-to="active">Reactivate</button>`;
+  return `<div class="card cad-person" data-cad-person="${esc(c.id)}">
+    <div class="row"><span class="title">${esc(c.name)}</span>${cadStatusBadge(c.status)}</div>
+    <div class="sub">${esc(c.email)}</div><div class="sub">${esc(sign)}</div><div class="sub">${esc(stats)}</div>
+    <div class="pend-actions cad-actions">${actions}</div>
+    ${c.status !== "deactivated" ? `<label class="check cad-mail${CAD.data && CAD.data.email.ready ? "" : " hidden"}"><input type="checkbox" data-cad-mail="${esc(c.id)}"> Also email the new link</label>` : ""}
+    <div data-cad-link="${esc(c.id)}" hidden></div>
+    <p class="err" data-cad-msg="${esc(c.id)}" role="alert"></p></div>`;
+}
+
+function cadHotelView(box, d, hotelId, gen) {
+  const h = d.hotels.find((x) => x.id === hotelId);
+  if (!h) { box.innerHTML = `<p class="sub">Hotel not found.</p><a class="btn full" href="#/concierge-admin">Back to hotels</a>`; return; }
+  const l = h.ledger;
+  box.innerHTML = `<section class="card"><div class="row"><h2>${esc(h.name)}</h2>${cadStatusBadge(h.status === "active" ? "active" : "deactivated")}</div>
+      <form id="cad-edit" class="stack">${cadHotelFields("cad-e", h, d)}
+      <p class="sub">${h.hasPoint ? "On the map." : "Not on the map yet."}</p>
+      <p class="err" id="cad-edit-msg" role="alert"></p>
+      <button class="btn full" type="submit">Save hotel</button></form>
+      <button class="btn ${h.status === "active" ? "danger" : ""} full" type="button" id="cad-hotel-status">${h.status === "active" ? "Deactivate hotel" : "Reactivate hotel"}</button>
+      ${h.status === "active" ? "" : `<p class="sub">Concierges at a deactivated hotel cannot sign in.</p>`}</section>
+    <section class="card"><h2>Invite a concierge</h2>
+      <form id="cad-invite" class="stack">
+        <label>First name<input id="cad-first" maxlength="40" required autocomplete="off" autocapitalize="words"></label>
+        <label>Last initial<input id="cad-initial" maxlength="1" required autocomplete="off" autocapitalize="characters" inputmode="text"></label>
+        <label class="full">Email<input id="cad-email" type="email" maxlength="120" required autocomplete="off" autocapitalize="none"></label>
+        ${d.email.ready ? `<label class="check"><input type="checkbox" id="cad-send" checked> Email the setup link now</label>${d.email.testSender ? `<p class="sub">Email is using Resend's test sender, which may only reach the Nudge account owner. Copy or share the link if it does not arrive.</p>` : ""}` : `<p class="sub">Email is not set up. After you create the invite, copy the link or share it from your phone.</p>`}
+        <p class="err" id="cad-invite-msg" role="alert"></p>
+        <button class="btn full" type="submit"${h.status === "active" ? "" : " disabled"}>Create invite</button>
+      </form></section>
+    <h2>Concierges (${h.concierges.length})</h2>
+    <div id="cad-people">${h.concierges.length ? h.concierges.map(cadPersonHtml).join("") : `<p class="sub">No concierges yet.</p>`}</div>
+    <section class="card"><h2>Commission records</h2>
+      <div class="cbx-owed"><div class="row"><span>This month</span><b>${esc(money(l.monthCommissionCents))}</b></div><div class="row"><span>All time</span><b>${esc(money(l.commissionCents))}</b></div><div class="row"><span>Fares on those rides</span><span>${esc(money(l.fareCents))}</span></div><div class="row"><span>Completed rides</span><span>${esc(l.lines)}</span></div></div>
+      <p class="sub">Records only. Nudge never moves this money.</p></section>
+    <h2>Recent requests</h2><div id="cad-recent" class="muted">Loading\u2026</div>`;
+  const reload = () => renderConciergeAdmin(++renderGen, hotelId);
+  const editForm = box.querySelector("#cad-edit");
+  editForm.onsubmit = (e) => {
+    e.preventDefault();
+    return busy(editForm.querySelector("button[type=submit]"), async () => {
+      const m = box.querySelector("#cad-edit-msg");
+      const r = await api("/api/concierge-admin/hotels/" + hotelId, { method: "PUT", body: cadHotelBody("cad-e", d) });
+      if (!r.data.ok) return cadMsg(m, r.data.error || "Could not save.", false);
+      await reload();
+      cadMsg(document.querySelector("#cad-edit-msg"), "Saved.", true);
+    });
+  };
+  box.querySelector("#cad-hotel-status").onclick = (e) => busy(e.currentTarget, async () => {
+    const to = h.status === "active" ? "deactivated" : "active";
+    if (to === "deactivated" && !confirm("Deactivate this hotel? Its concierges will be signed out and cannot sign in.")) return;
+    const r = await api("/api/concierge-admin/hotels/" + hotelId + "/status", { method: "POST", body: { status: to } });
+    if (!r.data.ok) return cadMsg(box.querySelector("#cad-edit-msg"), r.data.error || "Could not change the hotel.", false);
+    await reload();
+  });
+  const inviteForm = box.querySelector("#cad-invite");
+  inviteForm.onsubmit = (e) => {
+    e.preventDefault();
+    return busy(inviteForm.querySelector("button[type=submit]"), async () => {
+      const m = box.querySelector("#cad-invite-msg");
+      cadMsg(m, "");
+      const send = box.querySelector("#cad-send");
+      const first = box.querySelector("#cad-first").value.trim();
+      const r = await api("/api/concierge-admin/hotels/" + hotelId + "/concierges", { method: "POST", body: {
+        firstName: first, lastInitial: box.querySelector("#cad-initial").value.trim(), email: box.querySelector("#cad-email").value.trim(), sendEmail: !!(send && send.checked),
+      } });
+      if (!r.data.ok) return cadMsg(m, r.data.error || "Could not create the invite.", false);
+      const res = r.data;
+      await reload();
+      const host = document.querySelector(`[data-cad-link="${res.concierge.id}"]`);
+      if (host) { cadShowLink(host, res, first); host.scrollIntoView({ block: "center" }); }
+    });
+  };
+  box.querySelectorAll("[data-cad-invite]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadInvite;
+    const mail = box.querySelector(`[data-cad-mail="${id}"]`);
+    const m = box.querySelector(`[data-cad-msg="${id}"]`);
+    cadMsg(m, "");
+    const r = await api("/api/concierge-admin/concierges/" + id + "/invite", { method: "POST", body: { sendEmail: !!(mail && mail.checked) } });
+    if (!r.data.ok) return cadMsg(m, r.data.error || "Could not make a new link.", false);
+    cadShowLink(box.querySelector(`[data-cad-link="${id}"]`), r.data, "");
+  }); });
+  box.querySelectorAll("[data-cad-cancel]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadCancel;
+    if (!confirm("Cancel this invite? The setup link stops working.")) return;
+    const r = await api("/api/concierge-admin/concierges/" + id + "/cancel", { method: "POST", body: {} });
+    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not cancel.", false);
+    await reload();
+  }); });
+  box.querySelectorAll("[data-cad-status]").forEach((b) => { b.onclick = () => busy(b, async () => {
+    const id = b.dataset.cadStatus;
+    if (b.dataset.to === "deactivated" && !confirm("Deactivate this concierge? They are signed out and cannot sign in until you reactivate them.")) return;
+    const r = await api("/api/concierge-admin/concierges/" + id + "/status", { method: "POST", body: { status: b.dataset.to } });
+    if (!r.data.ok) return cadMsg(box.querySelector(`[data-cad-msg="${id}"]`), r.data.error || "Could not change that.", false);
+    await reload();
+  }); });
+  cadRecent(box.querySelector("#cad-recent"), hotelId);
+}
