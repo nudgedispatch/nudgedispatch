@@ -705,3 +705,5 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .cbx-price { font-size: 26px; font-weight: 700; color: var(--teal-2); margin: 8px 0 0; }
 .cbx-left { margin: 8px 0; font-variant-numeric: tabular-nums; }
 .cbx-state { font-weight: 600; }
+.cbx-req { margin: 8px 0 4px; }
+.cbx-owed .row { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

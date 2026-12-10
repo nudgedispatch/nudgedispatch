@@ -4,6 +4,7 @@
 // Owner app at 360 and 412px: the "Accept concierge bookings" card in More.
 // Booking: New ride -> compare companies -> send -> reply countdown at every width; the owner's Rides inbox at 360 and
 // 412px with Accept; the concierge then sees "Accepted" with the price locked, and Today lists it.
+// Drivers: the per-company driver picker and saving a favorite; Earnings after the ride completes (concierge and owner).
 // Fails on any sideways scroll. Never touches a live system.
 // Usage: node scripts/e2e/concierge-journeys.mjs [outDir]   (env: CHROME_PATH)
 import assert from "node:assert/strict";
@@ -134,6 +135,9 @@ try {
   // ---- Booking: the fleet prices from its own rate sheet ----
   const rates = await call(worker, "/api/rate-sheet", { method: "PUT", session: ownerSession, body: { enabled: true, rateSheet: { vehicles: [{ name: "Sedan", seats: 3, base: "20", perMile: "3" }, { name: "SUV", seats: 6, base: "30", perMile: "4" }] } } });
   assert.equal(rates.status, 200);
+  for (const [name, vehicle] of [["Ana Cruz", "Black Escalade"], ["Ben Ortiz", "Silver Suburban"]]) {
+    assert.equal((await call(worker, "/api/drivers", { method: "POST", session: ownerSession, body: { name, vehicle } })).status, 201);
+  }
   const login = await call(worker, "/api/concierge/login", { method: "POST", body: { email: "maya@avalon.example", password: CB_PASS } });
   assert.equal(login.status, 200);
   const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -163,6 +167,15 @@ try {
     await page.waitForSelector("[data-send]", { timeout: 15000 });
     assert.match(await page.textContent(".cb-co"), /Peachtree Black Car/);
     assert.match(await page.textContent(".cb-co"), /\$\d/);
+    await page.waitForSelector("[data-driver-select]", { timeout: 10000 });
+    if (width === 390) {
+      // Pick Ana, save her as a favorite; the star turns on and she sorts first next time.
+      const ana = await page.$eval("[data-driver-select]", (sel) => [...sel.options].find((o) => /Ana C\./.test(o.textContent)).value);
+      await page.selectOption("[data-driver-select]", ana);
+      await page.click("[data-star]");
+      await page.waitForSelector("[data-star].on", { timeout: 10000 });
+      await page.selectOption("[data-driver-select]", "");
+    }
     await noSideScroll(page, `${width}px companies`); await shot("cb-5-companies");
     await page.click("[data-send]");
     await page.waitForSelector("#left", { timeout: 10000 });
@@ -196,21 +209,51 @@ try {
     await ctx.close();
   }
 
-  // ---- Concierge: accepted, price locked; Today groups ----
+  // Complete the accepted ride (owner steps) so it earns a commission.
+  const rides = await call(worker, "/api/rides?tab=all", { session: ownerSession });
+  const done = rides.data.rides.find((r) => String(r.source || "").startsWith("Concierge"));
+  let from = "";
+  for (const step of ["En route", "Arrived", "Picked up", "Completed"]) {
+    assert.equal((await call(worker, `/api/rides/${done.id}/progress`, { method: "POST", session: ownerSession, body: { step, from } })).status, 200);
+    from = step;
+  }
+
+  // ---- Concierge: completed ride, price locked; Today groups; earnings ----
   for (const width of [360, 1024]) {
     const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block" });
     await ctx.addCookies([{ name: "nudge_cb", value: login.cb.slice(login.cb.indexOf("=") + 1), url: base }]);
     const page = await ctx.newPage();
     const shot = shooter(page, width);
     await page.goto(base + "/concierge/#/request/" + sentIds[0], { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(() => /Accepted by/.test(document.querySelector("h1")?.textContent || ""), null, { timeout: 10000 });
+    await page.waitForFunction(() => /Ride completed/.test(document.querySelector("h1")?.textContent || ""), null, { timeout: 10000 });
     assert.match(await page.textContent("#view"), /Price locked/);
     await noSideScroll(page, `${width}px accepted`); await shot("cb-7-accepted");
     await page.goto(base + "/concierge/#/today", { waitUntil: "domcontentloaded" });
     await page.waitForSelector(".cb-item", { timeout: 10000 });
-    assert.match(await page.textContent("#list"), /Confirmed \(1\)/);
+    assert.match(await page.textContent("#list"), /Done \(1\)/);
     assert.match(await page.textContent("#list"), /Waiting for a reply \(3\)/);
     await noSideScroll(page, `${width}px today list`); await shot("cb-8-today");
+    await page.goto(base + "/concierge/#/earnings", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".cb-table", { timeout: 10000 });
+    assert.match(await page.textContent("#view"), /Peachtree Black Car/);
+    await noSideScroll(page, `${width}px earnings`); await shot("cb-9-earnings");
+    // New ride shows the saved favorite as a chip.
+    await page.goto(base + "/concierge/#/new", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#favs [data-fav]", { timeout: 10000 });
+    assert.match(await page.textContent("#favs"), /Ana C\./);
+    await ctx.close();
+  }
+  // ---- Owner: More shows what is owed to concierges this month ----
+  {
+    const ua = "Mozilla/5.0 (Linux; Android 16; SM-S931U) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36";
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block", userAgent: ua });
+    await ctx.addCookies([{ name: "nudge_session", value: ownerSession.cookie.slice(ownerSession.cookie.indexOf("=") + 1), url: base }]);
+    const page = await ctx.newPage();
+    await page.goto(base + "/#/settings", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#cb-owed h3", { timeout: 10000 });
+    assert.match(await page.textContent("#cb-owed"), /Maya T\./);
+    await page.locator("#cb-owed").scrollIntoViewIfNeeded();
+    await noSideScroll(page, "360px owner owed"); await shooter(page, 360)("owner-5-owed");
     await ctx.close();
   }
   console.log("concierge-journeys: passed; screenshots in " + out);

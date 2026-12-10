@@ -64,3 +64,12 @@ a.cb-card { display: block; color: var(--text); text-decoration: none; }
 .cb-price-note { color: var(--text); font-weight: 600; }
 .cb-co .cb-price { margin-bottom: 2px; }
 .cb-co > .btn { margin-top: 10px; }
+.cb-spread { justify-content: space-between; }
+.cb-spread h3 { min-width: 0; }
+.cb-scroll { overflow-x: auto; max-width: 100%; }
+.cb-void td { color: var(--muted); text-decoration: line-through; }
+.cb-tiles { display: grid; gap: 8px; grid-template-columns: 1fr; margin: 8px 0; }
+.cb-tiles .cb-card { margin: 0; }
+.cb-presel { color: #e3b04b; }
+@media (min-width: 700px) { .cb-tiles { grid-template-columns: repeat(3, 1fr); } }
+.cb-table td:first-child { white-space: nowrap; }
