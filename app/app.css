@@ -179,6 +179,10 @@ body.bookpage .brand .cosite { display: block; margin-top: 1px; color: var(--boo
 .rate-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .rate-grid label { margin-bottom: 10px; }
 .rate-grid .full { grid-column: 1 / -1; }
+/* Up to 15 vehicles: keep two-column rate fields and long vehicle-name labels inside a phone screen. */
+.rate-grid > * { min-width: 0; }
+.rate-grid label { overflow-wrap: anywhere; }
+.rate-grid input, .rate-grid select { min-width: 0; }
 .switch { flex-direction: row; align-items: center; gap: 10px; color: var(--text); }
 .switch input { width: 24px; min-height: 24px; height: 24px; flex: 0 0 auto; }
 .fee-row { display: grid; grid-template-columns: 1.4fr 1fr .9fr; gap: 0 8px; align-items: end; }

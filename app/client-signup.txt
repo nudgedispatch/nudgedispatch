@@ -268,6 +268,8 @@ function renderForm(cfg) {
         <p class="trial-small-print" id="trial-small-print">${esc(cfg.trialSmallPrint || "")}</p>
         <label class="full terms-check"><input id="slugPermanentConfirmed" type="checkbox" required> <span>I understand my company code can't be changed.</span></label>
         <label class="full terms-check"><input id="termsAccepted" type="checkbox" required> <span>I agree to the <a href="${esc(cfg.termsUrl)}" target="_blank" rel="noopener">Terms of Service</a> and <a href="${esc(cfg.privacyUrl)}" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
+        <p class="note saas-notice" id="saas-notice">${esc(cfg.saasNoticeText || "Nudge is dispatch software. You set your own prices. Suggested rates are optional and based on the city and options you pick.")}</p>
+        <label class="full terms-check"><input id="saasNoticeAccepted" type="checkbox" required> <span>${esc(cfg.saasNoticeCheckbox || "I understand that Nudge is dispatch software only, that I set my own prices, and that any suggested rates are optional.")}</span></label>
         ${cfg.turnstileSiteKey ? `<div class="full" id="turnstile"></div>` : ""}
         <p class="err full" id="err"></p>
         <div class="signup-actions">
@@ -442,6 +444,7 @@ function renderForm(cfg) {
       themeColor: currentThemeHex(),
       termsAccepted: $("#termsAccepted").checked,
       slugPermanentConfirmed: $("#slugPermanentConfirmed").checked,
+      saasNoticeAccepted: $("#saasNoticeAccepted").checked,
       plan: "solo",
     };
     if (logoDataUrl) body.logoDataUrl = logoDataUrl;

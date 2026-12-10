@@ -45,6 +45,7 @@ test("public signup is Solo, no trial SMS, and requires terms plus permanent-cod
     bookingSlug: "gold-standard-limo",
     termsAccepted: true,
     slugPermanentConfirmed: true,
+    saasNoticeAccepted: true,
     ownerPhone: "404-555-0100",
   };
   assert.equal(signupFieldProblems(base), "");

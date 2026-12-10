@@ -64,7 +64,7 @@ const signupBody = {
   bookingSlug: "peach-state-cars",
   ownerPhone: "404-555-0100",
   termsAccepted: true,
-  slugPermanentConfirmed: true,
+  slugPermanentConfirmed: true, saasNoticeAccepted: true,
   themeColor: "#0f1c2e",
   logoDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
 };

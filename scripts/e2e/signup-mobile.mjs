@@ -175,6 +175,7 @@ try {
       bookingSlug: "peach-state-mobile",
       termsAccepted: true,
       slugPermanentConfirmed: true,
+      saasNoticeAccepted: true,
       themeColor: "#0f1c2e",
       logoDataUrl: LOGO_DATA_URL,
     },
@@ -278,6 +279,7 @@ try {
     await page.waitForSelector("#slugPermanentConfirmed");
     await page.check("#slugPermanentConfirmed");
     await page.check("#termsAccepted");
+    await page.check("#saasNoticeAccepted");
     await shot("03-confirm");
     await check("confirm");
     const payVisible = await page.evaluate(() => {

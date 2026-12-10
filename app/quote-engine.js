@@ -13,7 +13,7 @@
 
 export const TRIP_TYPES = ["one-way", "round-trip", "hourly"];
 export const TRIP_LABELS = { "one-way": "One way", "round-trip": "Round trip", hourly: "Hourly" };
-export const LIMITS = { vehicles: 6, flatFares: 20, fees: 5, keywords: 10 };
+export const LIMITS = { vehicles: 15, flatFares: 20, fees: 5, keywords: 10 };
 const MAX_CENTS = 10000000; // $100,000 sanity cap
 
 function cleanText(v, max) {

@@ -75,7 +75,7 @@ async function boot(t) {
 async function signUp(worker, slug = "peach-state-cars", email = "ada@example.test") {
   const started = await call(worker, "/api/signup", { method: "POST", body: {
     companyName: "Peach State Cars", ownerName: "Ada Owner", email, password: "sample-owner-pass",
-    bookingSlug: slug, ownerPhone: "404-555-0100", termsAccepted: true, slugPermanentConfirmed: true,
+    bookingSlug: slug, ownerPhone: "404-555-0100", termsAccepted: true, slugPermanentConfirmed: true, saasNoticeAccepted: true,
   } });
   assert.equal(started.status, 201, JSON.stringify(started.data));
   const done = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession1" } });
