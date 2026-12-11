@@ -765,3 +765,9 @@ button.linkish { background: none; border: 0; padding: 4px 0; color: var(--teal-
 .msg-section { margin: 0 0 14px; }
 .msg-section h2 { margin-top: 0; }
 .msg-section label.check { min-height: 44px; }
+
+/* Ride detail header row (client name + status badge): at large system text the nowrap badge was squeezed below its
+   text (badge scrollWidth > clientWidth) and the overflow widened the page by a few px. Let the row wrap so the badge
+   drops to its own line instead, and let the badge keep its full label. */
+article.card > .row { flex-wrap: wrap; }
+.badge { flex-shrink: 0; }
