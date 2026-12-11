@@ -1973,7 +1973,7 @@ async function postOwnerPlaces(request, env) {
   if (isResponse(user)) return user;
   const body = await readJson(request);
   if (isResponse(body)) return body;
-  return json({ ok: true, suggestions: await placesSuggestions(env, body.q, str(body.session, 64)) });
+  return json({ ok: true, suggestions: await placesSuggestionsNearBase(env, request, user.companyId, body.q, str(body.session, 64)) });
 }
 __name(postOwnerPlaces, "postOwnerPlaces");
 // Airport side of a public booking or quote. Replaces the typed pickup or drop-off with the terminal.
@@ -2468,19 +2468,65 @@ function routingProvider(env, request) {
   return "none";
 }
 __name(routingProvider, "routingProvider");
+// Bare place names near the company's base (Dec 11, 2026): "Roswell" alone was read by Google Routes as Roswell, NM.
+// The company's base is its concierge base point, else its business address (Business details) placed on the map.
+// Tests only: on localhost, ROUTES_TEST_BASE (a local mock URL) stands in for Google Routes.
+function routesTestBase(env, request) {
+  const test = env && env.ROUTES_TEST_BASE;
+  const host = new URL(request.url).hostname;
+  if (test && (host === "127.0.0.1" || host === "localhost")) return String(test).replace(/\/+$/, "");
+  return "https://routes.googleapis.com";
+}
+__name(routesTestBase, "routesTestBase");
+async function companyBasePoint(env, request, companyId) {
+  try {
+    const row = await env.DB.prepare("SELECT base_lat, base_lng FROM cb_company_settings WHERE company_id = ?").bind(companyId).first();
+    if (row && Number.isFinite(row.base_lat) && Number.isFinite(row.base_lng)) return { lat: row.base_lat, lng: row.base_lng };
+  } catch {
+  }
+  try {
+    const inv = await env.DB.prepare("SELECT address FROM invoice_settings WHERE company_id = ?").bind(companyId).first();
+    const address = inv && String(inv.address || "").replace(/\s+/g, " ").trim();
+    if (address && address.length >= 4) return lookupPoint(env, address, fetch, request).then((r) => r.point);
+  } catch {
+  }
+  return null;
+}
+__name(companyBasePoint, "companyBasePoint");
+async function resolveBarePlaces(env, request, companyId, pickup, dropoff) {
+  if (!isBarePlaceName(pickup) && !isBarePlaceName(dropoff)) return { pickup, dropoff, tag: "" };
+  const base = await companyBasePoint(env, request, companyId);
+  if (!base) return { pickup, dropoff, tag: "" };
+  const [pa, pb] = await Promise.all([
+    isBarePlaceName(pickup) ? nearestSameNamePlace(env, pickup, base, fetch, request) : null,
+    isBarePlaceName(dropoff) ? nearestSameNamePlace(env, dropoff, base, fetch, request) : null
+  ]);
+  return {
+    pickup: pa ? pa.address : pickup,
+    dropoff: pb ? pb.address : dropoff,
+    tag: "|base:" + base.lat.toFixed(3) + "," + base.lng.toFixed(3)
+  };
+}
+__name(resolveBarePlaces, "resolveBarePlaces");
 async function routeMiles(env, request, companyId, pickup, dropoff) {
   const provider = routingProvider(env, request);
   if (provider === "none") return null;
+  const typedA = pickup.toLowerCase().replace(/\s+/g, " ").trim();
+  const typedB = dropoff.toLowerCase().replace(/\s+/g, " ").trim();
+  if (typedA.length < 4 || typedB.length < 4 || typedA === typedB) return null;
+  const resolved = provider === "google" ? await resolveBarePlaces(env, request, companyId, pickup, dropoff) : { pickup, dropoff, tag: "" };
+  pickup = resolved.pickup;
+  dropoff = resolved.dropoff;
   const a = pickup.toLowerCase().replace(/\s+/g, " ").trim();
   const b = dropoff.toLowerCase().replace(/\s+/g, " ").trim();
-  if (a.length < 4 || b.length < 4 || a === b) return null;
+  if (a.length < 4 || b.length < 4) return null;
   if (provider === "fake") {
     if (/far away/.test(a + " " + b)) return { miles: 640, minutes: 560 };
     const h = parseInt((await sha256Hex(a + "|" + b)).slice(0, 6), 16);
     const miles = 5 + (h % 350) / 10;
     return { miles, minutes: Math.round(miles * 1.6) };
   }
-  const cacheKey = new Request("https://route-cache.nudgedispatch.invalid/v1/" + await sha256Hex(provider + "|" + a + "|" + b));
+  const cacheKey = new Request("https://route-cache.nudgedispatch.invalid/v1/" + await sha256Hex(provider + "|" + a + "|" + b + resolved.tag));
   const cache = typeof caches !== "undefined" ? caches.default : null;
   if (cache) {
     try {
@@ -2496,7 +2542,8 @@ async function routeMiles(env, request, companyId, pickup, dropoff) {
   if (!await limitHit(env, "route:" + companyId, 500, 24 * 60 * 60 * 1e3)) return null;
   let result = null;
   try {
-    const r = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+    const routesBase = routesTestBase(env, request);
+    const r = await fetch(routesBase + "/directions/v2:computeRoutes", {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": env.GOOGLE_MAPS_SERVER_KEY, "x-goog-fieldmask": "routes.distanceMeters,routes.duration" },
       // TRAFFIC_UNAWARE + only distance/duration keeps this on the Compute Routes Essentials SKU.
@@ -2915,9 +2962,20 @@ async function postPublicPlaces(request, env, slug) {
   if (q.length < 3) return json({ ok: true, suggestions: [] });
   const ipHash = await sha256Hex("book-ip:" + clientIp(request));
   if (!await limitHit(env, "pip:" + ipHash, 200, 15 * 60 * 1e3) || !await limitHit(env, "pco:" + company.id, 3e3, 24 * 60 * 60 * 1e3)) return json({ ok: true, suggestions: [] });
-  return json({ ok: true, suggestions: await placesSuggestions(env, q, str(body.session, 64)) });
+  return json({ ok: true, suggestions: await placesSuggestionsNearBase(env, request, company.id, q, str(body.session, 64)) });
 }
 __name(postPublicPlaces, "postPublicPlaces");
+// Suggestions as before, except a bare place name ("Roswell") lists the same-name place nearest the company's base first.
+async function placesSuggestionsNearBase(env, request, companyId, q, session) {
+  q = str(q, 120);
+  if (q.length < 3 || !isBarePlaceName(q)) return placesSuggestions(env, q, session);
+  const base = await companyBasePoint(env, request, companyId);
+  if (!base) return placesSuggestions(env, q, session);
+  const list = await suggestPlacesWithIds(env, q, session, base, fetch, request);
+  if (!list) return placesSuggestions(env, q, session);
+  return orderSuggestionsNearBase(env, q, list, base, fetch, request);
+}
+__name(placesSuggestionsNearBase, "placesSuggestionsNearBase");
 // Cron: watch flights for airport pickups and alert the assigned driver on any change.
 async function runFlightChecks(env, nowMs, fetchImpl) {
   const provider = flightProvider(env);
@@ -7641,6 +7699,7 @@ import receiptJs from "./client-receipt.txt";
 import confirmHtml from "./confirm.html";
 import confirmJs from "./client-confirm.txt";
 import { makeRideReminders } from "./ride-reminders-api.js";
+import { nearestSameNamePlace, isBarePlaceName, lookupPoint, suggestPlacesWithIds, orderSuggestionsNearBase } from "./geocode.js";
 import bookJsMain from "./client-book.txt";
 import bookCanvasJs from "./client-book-canvas.txt";
 import bookSwJs from "./client-book-sw.txt";
