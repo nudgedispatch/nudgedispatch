@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Sideways sway guard (Dec 10, 2026): every key Nudge screen (owner, driver, client booking, concierge app, concierge admin)
-// at 360, 384 (Galaxy S25) and 412px, Android touch emulation, normal and 130% text size (Samsung larger text via
+// at 360, 384, 393 and 412px, Android touch emulation, normal, 130% and 160% text size (Samsung larger text via
 // -webkit-text-size-adjust). Fails if documentElement/body scrollWidth > clientWidth, if the mobile layout viewport
 // (window.innerWidth) grows past the device width or the visual viewport scale drops below 1, if a horizontal touch drag
-// moves scrollX / the visual viewport, or if html/body are not overflow-x: clip. Local Worker with a throwaway D1 only.
-// Usage: node scripts/e2e/sway-guard.mjs [outDir]   (env: CHROME_PATH, ZOOMS=1,1.3, DRAG=0 to skip the touch drag)
+// moves scrollX / the visual viewport, if html/body are not overflow-x: clip, or if a More tab or a booking-link input sticks out
+// of the screen or a tab label is cut. The owner signs in through the login form. Local Worker with a throwaway D1 only.
+// Usage: node scripts/e2e/sway-guard.mjs [outDir]   (env: CHROME_PATH, WIDTHS=360,384,393,412, ZOOMS=1,1.3,1.6, ONLY=<label regex>, DRAG=0 to skip the touch drag)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -83,7 +84,26 @@ try {
     });
   }
 
+  // Sign in as the test owner through the login form (not a planted cookie), then reuse that browser session.
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome-stable", args: ["--no-sandbox", "--disable-gpu"] });
+
+  const ownerState = join(persistTo, "owner-state.json");
+  {
+    const ctx = await browser.newContext({ viewport: { width: 412, height: 830 }, serviceWorkers: "block", bypassCSP: true });
+    const page = await ctx.newPage();
+    await page.goto(base + "/", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#email", { timeout: 15000 });
+    await page.fill("#email", "boss@peachtree.example");
+    await page.fill("#password", PASS);
+    await page.click("#f button[type=submit]");
+    await page.waitForSelector("nav.tabs:not(.hidden), #moretabs, #view h1", { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const cookies = await ctx.cookies();
+    assert.ok(cookies.some((c) => c.name === "nudge_session"), "owner signed in through the login form");
+    await ctx.storageState({ path: ownerState });
+    console.log("sway-guard: owner signed in through the login form");
+    await ctx.close();
+  }
 
   const measure = (page) => page.evaluate(() => {
     const de = document.documentElement;
@@ -109,8 +129,27 @@ try {
       }
     }
     const scrollers = [...document.querySelectorAll("body *")].filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0).map((el) => desc(el) + " sw=" + el.scrollWidth + " cw=" + el.clientWidth);
+    // More tab bar: every visible tab must be fully inside the screen and its label must not be cut.
+    const tabIssues = [];
+    const tabRows = new Set();
+    for (const b of document.querySelectorAll('#moretabs [role="tab"]')) {
+      if (b.hidden) continue;
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      tabRows.add(Math.round(r.top));
+      const label = (b.textContent || "").trim();
+      if (r.left < -1 || r.right > cw + 1) tabIssues.push(`tab "${label}" outside screen [${Math.round(r.left)},${Math.round(r.right)}]`);
+      if (b.scrollWidth > b.clientWidth + 1) tabIssues.push(`tab "${label}" label cut (sw ${b.scrollWidth} > cw ${b.clientWidth})`);
+    }
+    // Link inputs (booking link etc.): the box itself must fit the screen (text may scroll inside the input).
+    for (const inp of document.querySelectorAll("input.booking-link")) {
+      const r = inp.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.left < -1 || r.right > cw + 1) tabIssues.push(`${desc(inp)} outside screen [${Math.round(r.left)},${Math.round(r.right)}]`);
+    }
     const cs = (el) => getComputedStyle(el);
     return {
+      tabIssues, tabRows: tabRows.size,
       cw, deSW: de.scrollWidth, bodySW: document.body.scrollWidth, innerW: window.innerWidth,
       htmlOX: cs(de).overflowX, bodyOX: cs(document.body).overflowX, htmlTA: cs(de).touchAction, bodyTA: cs(document.body).touchAction,
       htmlOS: cs(de).overscrollBehaviorX, scrollers, visualW: window.visualViewport ? Math.round(window.visualViewport.width) : null, scale: window.visualViewport ? window.visualViewport.scale : null,
@@ -150,13 +189,14 @@ try {
     ["concierge", "/concierge/#/new", "concierge-new-ride"],
     ["concierge", "/concierge/#/earnings", "concierge-earnings"],
   ];
-  const widths = [360, 384, 412];
-  const zooms = (process.env.ZOOMS || "1,1.3").split(",").map(Number);
+  const widths = (process.env.WIDTHS || "360,384,393,412").split(",").map(Number);
+  const zooms = (process.env.ZOOMS || "1,1.3,1.6").split(",").map(Number);
   for (const width of widths) for (const zoom of zooms) {
     for (const [who, path, label] of screens) {
       if (!path) continue;
-      const ctx = await browser.newContext({ viewport: { width, height: 830 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, serviceWorkers: "block", userAgent: UA, bypassCSP: true });
-      const sess = who === "owner" ? owner : who === "driver" ? driver : null;
+      if (process.env.ONLY && !new RegExp(process.env.ONLY).test(label)) continue;
+      const ctx = await browser.newContext({ viewport: { width, height: 830 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, serviceWorkers: "block", userAgent: UA, bypassCSP: true, ...(who === "owner" ? { storageState: ownerState } : {}) });
+      const sess = who === "driver" ? driver : null;
       if (sess && sess.cookie) await ctx.addCookies([{ name: "nudge_session", value: sess.cookie.slice(sess.cookie.indexOf("=") + 1), url: base }]);
       const page = await ctx.newPage();
       const cdp = await ctx.newCDPSession(page);
@@ -182,9 +222,11 @@ try {
       const over = m.deSW > m.cw + 1 || m.bodySW > m.cw + 1 || m.innerW > width + 1 || (m.scale !== null && m.scale < 0.99);
       const panned = after.x > before.x + 1 || after.vx > before.vx + 1 || after.vs < before.vs - 0.01;
       const guard = m.htmlOX === "clip" && m.bodyOX === "clip";
-      results.push({ width, zoom, who, label, ...m, before, after, over, panned, guard });
+      const tabBad = m.tabIssues.length > 0;
+      results.push({ width, zoom, who, label, ...m, before, after, over, panned, guard, tabBad });
       const tag = `${label}_w${width}_z${zoom}`;
-      if (process.env.SHOTS === "all" || over || panned || m.wide.some((w) => !w.clipped)) await page.screenshot({ path: join(out, tag + ".png") });
+      if (m.tabRows) console.log(`        tab bar rows=${m.tabRows}${tabBad ? " ISSUES: " + m.tabIssues.join("; ") : ""}`);
+      if (process.env.SHOTS === "all" || over || panned || tabBad || m.wide.some((w) => !w.clipped)) await page.screenshot({ path: join(out, tag + ".png") });
       console.log(`${over ? "OVER " : panned ? "PAN  " : "ok   "} ${tag.padEnd(40)} cw=${m.cw} deSW=${m.deSW} bodySW=${m.bodySW} innerW=${m.innerW} vvScale=${m.scale} htmlOX=${m.htmlOX} bodyOX=${m.bodyOX} scrollX ${before.x}->${after.x} voff ${before.vx.toFixed(1)}->${after.vx.toFixed(1)} scale ${before.vs}->${after.vs}`);
       if (m.scrollers.length) console.log("        xscrollers: " + m.scrollers.join(" | "));
       for (const w of m.wide) console.log(`        wide ${w.clipped ? "(clipped) " : ""}${w.el} [${w.left},${w.right}] ${w.pos} "${w.text}"`);
@@ -192,8 +234,8 @@ try {
     }
   }
   writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 1));
-  const bad = results.filter((r) => r.over || r.panned || !r.guard);
-  assert.equal(bad.length, 0, "sideways overflow/pan on: " + bad.map((r) => `${r.label}@${r.width}px z${r.zoom} (doc ${r.deSW}/${r.cw}, innerWidth ${r.innerW}, scale ${r.scale})`).join("; "));
+  const bad = results.filter((r) => r.over || r.panned || !r.guard || r.tabBad);
+  assert.equal(bad.length, 0, "sideways overflow/pan on: " + bad.map((r) => `${r.label}@${r.width}px z${r.zoom} (doc ${r.deSW}/${r.cw}, innerWidth ${r.innerW}, scale ${r.scale}${r.tabIssues && r.tabIssues.length ? ", " + r.tabIssues.join("; ") : ""})`).join("; "));
   console.log(`sway-guard: passed ${results.length} screen/width/text-size combinations`);
 } finally {
   if (browser) await browser.close();

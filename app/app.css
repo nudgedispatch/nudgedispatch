@@ -54,7 +54,7 @@ p { line-height: 1.45; }
 .card button.block, .stack { display: flex; flex-direction: column; gap: 8px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); margin: 12px 0 0; }
 label > input, label > select, label > textarea { margin-top: 5px; }
-input, select, textarea { width: 100%; min-height: 50px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #101010; font-size: 17px; }
+input, select, textarea { width: 100%; max-width: 100%; min-width: 0; min-height: 50px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #101010; font-size: 17px; }
 textarea { min-height: 90px; resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--teal); }
 .btn, button.btn { display: inline-block; min-height: 52px; border-radius: 14px; border: 1px solid var(--teal); padding: 12px 14px; background: var(--teal); color: #111; font-weight: 700; font-size: 17px; line-height: 1; }
@@ -158,7 +158,7 @@ body.bookpage .brand .cosite { display: block; margin-top: 1px; color: var(--boo
 .pend-actions .btn { flex: 1; margin: 0; }
 .btn.approve { background: var(--green); color: #0b0b0b; }
 .card.pending-request { border-color: var(--teal); }
-.booking-link { width: 100%; min-height: 48px; padding: 12px; border-radius: 12px; border: 1px solid #3a3a3a; background: #101010; color: var(--text); font: inherit; font-size: 16px; overflow-x: auto; }
+.booking-link { width: 100%; max-width: 100%; min-width: 0; min-height: 48px; padding: 12px; border-radius: 12px; border: 1px solid #3a3a3a; background: #101010; color: var(--text); font: inherit; font-size: 16px; overflow-x: auto; }
 .driver-row { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 12px 0 0; }
 .driver-row h3 { margin: 0; font-size: 18px; }
 .driver-row .passcode-state { color: var(--teal-2); }
@@ -319,7 +319,7 @@ fieldset.paymeth { border: 1px solid var(--line); border-radius: 12px; padding: 
 fieldset.paymeth legend { color: var(--muted); font-size: 14px; padding: 0 6px; }
 .paymeth-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 0; }
 .paymeth-row label.check { margin: 0; flex: 0 0 auto; min-width: 120px; min-height: 44px; }
-.paymeth-row input:not([type=checkbox]) { flex: 1 1 180px; width: auto; min-height: 44px; }
+.paymeth-row input:not([type=checkbox]) { flex: 1 1 180px; width: auto; min-width: 0; max-width: 100%; min-height: 44px; }
 @media print {
   .sheet .paywith a.paylink { color: #161616; }
   .sheet .paywith a.paylink::after { content: " " attr(href); font-weight: 400; font-size: 12px; overflow-wrap: anywhere; }
@@ -730,13 +730,14 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 .cad-person .row, .cad-hotel .row { align-items: flex-start; }
 
 /* More page tabs (Dec 10, 2026) */
-.moretabs { position: sticky; top: calc(66px + env(safe-area-inset-top)); z-index: 4; display: flex; gap: 4px; margin: 0 -4px 12px; padding: 6px 4px; background: var(--bg); }
-.moretab { flex: 1 1 0; min-width: 0; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 6px 1px; white-space: nowrap; letter-spacing: 0; }
+.moretabs { position: sticky; top: calc(66px + env(safe-area-inset-top)); z-index: 4; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; padding: 6px 0; background: var(--bg); }
+.moretab { flex: 1 1 auto; min-width: max-content; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 6px 2px; white-space: nowrap; letter-spacing: 0; }
 @media (max-width: 374px) { .moretab { font-size: 12.5px; } }
-/* Six tabs (Admin shown): two rows of three on phones, so every label is fully visible on one screen with no sideways
-   scrolling, whatever the system font. One row again on wider screens. */
-.moretabs.moretabs-6 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-@media (min-width: 600px) { .moretabs.moretabs-6 { display: flex; } }
+/* Any number of tabs (Admin shown or not): the row wraps onto a second line when the labels don't fit, so every tab stays
+   fully visible and tappable on phones with no sideways scrolling or panning, whatever the system font. */
+.moretabs.moretabs-6 { display: flex; flex-wrap: wrap; }
+.moretabs.moretabs-6 .moretab { flex-basis: calc(33.333% - 6px); }
+@media (min-width: 600px) { .moretabs.moretabs-6 .moretab { flex-basis: auto; } }
 .moretab.on { background: var(--teal); border-color: var(--teal); color: #111; }
 .moretab:focus-visible { outline: 2px solid var(--teal-2); outline-offset: 2px; }
 .morepanel:focus { outline: none; }
@@ -764,3 +765,9 @@ button.linkish { background: none; border: 0; padding: 4px 0; color: var(--teal-
 .msg-section { margin: 0 0 14px; }
 .msg-section h2 { margin-top: 0; }
 .msg-section label.check { min-height: 44px; }
+
+/* Ride detail header row (client name + status badge): at large system text the nowrap badge was squeezed below its
+   text (badge scrollWidth > clientWidth) and the overflow widened the page by a few px. Let the row wrap so the badge
+   drops to its own line instead, and let the badge keep its full label. */
+article.card > .row { flex-wrap: wrap; }
+.badge { flex-shrink: 0; }
