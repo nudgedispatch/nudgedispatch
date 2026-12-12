@@ -771,3 +771,29 @@ button.linkish { background: none; border: 0; padding: 4px 0; color: var(--teal-
    drops to its own line instead, and let the badge keep its full label. */
 article.card > .row { flex-wrap: wrap; }
 .badge { flex-shrink: 0; }
+
+/* Password show/hide eye toggle (Dec 12, 2026): client-password-eye.txt wraps each password field. */
+.pw-field { position: relative; display: block; width: 100%; min-width: 0; }
+label > .pw-field { margin-top: 5px; }
+.pw-field > input { margin-top: 0; padding-right: 52px; }
+.pw-field > input::-ms-reveal, .pw-field > input::-ms-clear { display: none; }
+button.pw-eye {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 44px; min-height: 0; margin: 0; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+  -webkit-appearance: none; appearance: none;
+}
+button.pw-eye:hover, button.pw-eye[aria-pressed="true"] { color: var(--text); }
+button.pw-eye:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+button.pw-eye svg { display: block; pointer-events: none; }
+
+/* Booking page "Back to app" arrow (Dec 12, 2026): only when opened from the app (?from=app). */
+body.bookpage .back-to-app {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  min-height: 44px; padding: 6px 10px 6px 6px; margin-left: -6px; border-radius: 12px;
+  color: var(--book-theme-text, var(--teal)); text-decoration: none; font-weight: 600; font-size: 15px; white-space: nowrap;
+}
+body.bookpage .back-to-app svg { display: block; flex: 0 0 auto; }
+body.bookpage .back-to-app:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 359px) { body.bookpage .back-to-app span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }

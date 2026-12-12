@@ -1,3 +1,4 @@
+
 "use strict";
 const view = document.querySelector("#view");
 const tabs = document.querySelector("#tabs");
@@ -3157,6 +3158,7 @@ async function renderSettings(gen) {
       <p class="sub">Share this link so it sits on a client's phone or a hotel concierge screen. Requests wait in Rides until you approve them. Nothing is emailed or texted.</p>
       <p><input class="booking-link" id="booking-link" readonly value="${esc(bookingUrl)}"></p>
       <button class="btn full" id="copy-booking" type="button">Copy link</button>
+      <a class="btn ghost full linkbtn-block mt-8" id="open-booking" data-from-app href="${esc(fromAppLink(bookingUrl))}">Open booking page</a>
       ${qrUrl ? `<a class="btn ghost full linkbtn-block mt-8" id="booking-qr" href="${esc(qrUrl)}" target="_blank" rel="noopener">QR code</a>
       <p class="sub">The QR page has Share and Save image buttons. Open it on your phone and add it to your home screen for one-tap access.</p>` : ""}
       <p class="err" id="booking-copy"></p>
@@ -3385,7 +3387,7 @@ function adminBookingLinkHtml(account) {
         <p class="sub">Booking page</p>
         <p><input class="booking-link" data-booking-link readonly value="${esc(url)}" aria-label="Booking link for ${esc(account.name)}"></p>
         <div class="actions">
-          <a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open booking page</a>
+          <a class="btn ghost" data-from-app href="${esc(fromAppLink(url, true))}" target="_blank" rel="noopener">Open booking page</a>
           <button class="btn ghost" type="button" data-copy-booking>Copy link</button>
         </div>
         <p class="err" data-booking-copy aria-live="polite"></p>
@@ -3561,6 +3563,23 @@ function adminCompanyCardHtml(account, t, stripeTestMode) {
       ${adminBillingHtml(account.billing, stripeTestMode)}
     </article>`;
 }
+// "Back to app" on the booking page (Dec 12, 2026): links opened from inside the app add ?from=app, which makes the
+// booking page show a back arrow. Links that open a new tab also add newtab=1, so the arrow there opens the app home
+// instead of using history (a new tab can inherit this tab's sessionStorage, so a marker alone is not enough).
+function fromAppLink(url, newTab) {
+  try {
+    const u = new URL(String(url), location.origin);
+    u.searchParams.set("from", "app");
+    if (newTab) u.searchParams.set("newtab", "1");
+    return u.href;
+  } catch { return String(url); }
+}
+if (typeof document !== "undefined") document.addEventListener("click", (e) => {
+  const a = e.target && e.target.closest ? e.target.closest("a[data-from-app]") : null;
+  if (!a || a.target === "_blank") return;
+  try { sessionStorage.setItem("nudge-book-from-app", "1"); } catch { /* ignore */ }
+}, true);
+
 /* admin-company-end */
 
 async function renderAdmin(gen) {
@@ -4693,6 +4712,7 @@ async function renderWelcome(gen) {
     <p class="sub">Share this link or the QR code with clients. Your company code is <strong>${esc(s.bookingSlug || "")}</strong> — this can't be changed.</p>
     <p><input class="booking-link" id="welcome-link" readonly value="${esc(publicUrl)}"></p>
     <button class="btn full" id="welcome-copy" type="button">Copy link</button>
+    <a class="btn ghost full linkbtn-block mt-8" id="welcome-open" data-from-app href="${esc(fromAppLink(bookingUrl))}">Open booking page</a>
     ${qrUrl ? `<a class="btn ghost full linkbtn-block" href="${esc(qrUrl)}" target="_blank" rel="noopener">Open booking QR</a>
     <p class="sub">The QR page has Share and Save image buttons. Open it on your phone and add it to your home screen for one-tap access.</p>` : ""}
     <p class="err" id="welcome-copy-note"></p>`;

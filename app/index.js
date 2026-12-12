@@ -7677,6 +7677,7 @@ import { makeCbExtras, cbFavorites, cbFavoriteAdd, cbFavoriteRemove, cbEarnings,
 import indexHtml from "./index.html";
 import appCss from "./app.css";
 import appJsMain from "./client-app.txt";
+import passwordEyeJs from "./client-password-eye.txt";
 import tripReportJs from "./client-trip-report.txt";
 import conciergeOwnerJs from "./client-concierge-owner.txt";
 import conciergeAdminJs from "./client-concierge-admin.txt";
@@ -7757,7 +7758,7 @@ var CSP_SIGNUP = "default-src 'self'; img-src 'self' data: https://challenges.cl
 const bookJs = bookJsMain + "\n;\n" + bookCanvasJs;
 // The page script plus the trip report screens (client-trip-report.txt), served together as /app.js.
 // ...plus the concierge network card and concierge requests (client-concierge-owner.txt).
-const appJs = appJsMain + "\n;\n" + tripReportJs + "\n;\n" + conciergeOwnerJs + "\n;\n" + conciergeAdminJs;
+const appJs = passwordEyeJs + "\n;\n" + appJsMain + "\n;\n" + tripReportJs + "\n;\n" + conciergeOwnerJs + "\n;\n" + conciergeAdminJs;
 var FILES = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
@@ -7783,10 +7784,10 @@ var FILES = {
   "/book-qr.css": { body: bookQrCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/receipt.js": { body: receiptJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/confirm.js": { body: confirmJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
-  "/signup.js": { body: signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/signup.js": { body: passwordEyeJs + "\n;\n" + signupJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   // Concierge app (one shared app with its own sign-in). Same strict CSP as the owner app.
   "/concierge": { body: conciergeHtml, type: "text/html; charset=utf-8", cache: "no-cache" },
-  "/concierge.js": { body: conciergeJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/concierge.js": { body: passwordEyeJs + "\n;\n" + conciergeJs, type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/concierge.css": { body: conciergeCss, type: "text/css; charset=utf-8", cache: "no-cache" },
   "/concierge.webmanifest": { body: conciergeManifest, type: "application/manifest+json", cache: "public, max-age=300" }
 };
