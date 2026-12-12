@@ -1007,5 +1007,35 @@
   });
 
   $("#again").onclick = resetForm;
+  setupBackToApp();
   loadCompany().catch(showUnavailable);
+
+  // ---- "Back to app" (Dec 12, 2026) ----
+  // Shown only when the page was opened from inside the Nudge app: the app's own links add ?from=app.
+  // Customers (direct links, QR codes, website quote deep links) never get that param, so they never see it.
+  // The site sends Referrer-Policy: no-referrer, so the param is the only signal.
+  // Back uses history when this tab came from the app on this site (sessionStorage marker set by the app link,
+  // and the tab has history), which returns to the app screen they left. Otherwise it opens the app home.
+  function setupBackToApp() {
+    const link = $("#backToApp");
+    if (!link) return;
+    let fromApp = false;
+    try { fromApp = new URLSearchParams(location.search).get("from") === "app"; } catch {}
+    if (!fromApp) return;
+    link.classList.remove("hidden");
+    document.body.classList.add("from-app");
+    link.addEventListener("click", (e) => {
+      let marker = false;
+      let newTab = false;
+      try { marker = sessionStorage.getItem("nudge-book-from-app") === "1"; } catch {}
+      try { newTab = new URLSearchParams(location.search).get("newtab") === "1"; } catch {}
+      if (newTab) marker = false;
+      if (marker && history.length > 1) {
+        e.preventDefault();
+        try { sessionStorage.removeItem("nudge-book-from-app"); } catch {}
+        history.back();
+      }
+      // else: follow href="/" to the app home (new tab, or no app history in this tab).
+    });
+  }
 })();
