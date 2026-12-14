@@ -11,6 +11,14 @@ export const IG_MAPS_AUTOCOMPLETE = IG_MAPS_BASE + "/api/places/autocomplete";
 export const IG_MAPS_DETAILS = IG_MAPS_BASE + "/api/places/details";
 export const IG_MAPS_ORIGIN = "https://book.irongatevip.com";
 
+// Headers for the Iron Gate maps proxy (Dec 14, 2026). With the Worker secret IG_MAPS_SERVICE_KEY set, Nudge identifies
+// itself with X-IG-Service-Key (its own rate limit and log name on the proxy, revocable) and no longer borrows Iron Gate's
+// booking-page Origin. Without the secret it falls back to the old Origin header, so deploy order does not matter.
+export function igMapsHeaders(env) {
+  const key = env && typeof env.IG_MAPS_SERVICE_KEY === "string" ? env.IG_MAPS_SERVICE_KEY.trim() : "";
+  return key ? { "content-type": "application/json", "x-ig-service-key": key } : { "content-type": "application/json", Origin: IG_MAPS_ORIGIN };
+}
+
 function log(fields) {
   console.log(JSON.stringify({ level: "warn", ...fields }));
 }
@@ -54,9 +62,9 @@ function proxyBase(env, request) {
   return localOverride(env, request, "CB_MAPS_PROXY_TEST") || IG_MAPS_BASE;
 }
 
-export async function proxyGeocode(text, fetchImpl = fetch, base = IG_MAPS_BASE, bias = null) {
+export async function proxyGeocode(text, fetchImpl = fetch, base = IG_MAPS_BASE, bias = null, env = null) {
   const tok = crypto.randomUUID().replace(/-/g, "");
-  const headers = { "content-type": "application/json", Origin: IG_MAPS_ORIGIN };
+  const headers = igMapsHeaders(env);
   try {
     const a = await fetchImpl(base + "/api/places/autocomplete", { method: "POST", headers, body: JSON.stringify({ input: text, session: tok, ...(bias ? { bias } : {}) }), signal: AbortSignal.timeout(5e3) });
     if (!a.ok) return { point: null, status: "http_" + a.status };
@@ -80,7 +88,7 @@ export async function lookupPoint(env, text, fetchImpl = fetch, request = null, 
     google = await googleGeocode(env.GOOGLE_MAPS_SERVER_KEY, text, fetchImpl, localOverride(env, request, "CB_GOOGLE_GEOCODE_TEST") || "https://maps.googleapis.com");
     if (google.point) return { point: google.point, via: "google" };
   }
-  const proxy = await proxyGeocode(text, fetchImpl, proxyBase(env, request), bias);
+  const proxy = await proxyGeocode(text, fetchImpl, proxyBase(env, request), bias, env);
   if (proxy.point) {
     console.log(JSON.stringify({ level: "info", msg: "geocode", via: "proxy", google: google.status }));
     return { point: proxy.point, via: "proxy" };
@@ -125,7 +133,7 @@ export async function nearestSameNamePlace(env, text, base, fetchImpl = fetch, r
   if (!base || !Number.isFinite(base.lat) || !Number.isFinite(base.lng) || !isBarePlaceName(text)) return null;
   const root = proxyBase(env, request);
   const tok = crypto.randomUUID().replace(/-/g, "");
-  const headers = { "content-type": "application/json", Origin: IG_MAPS_ORIGIN };
+  const headers = igMapsHeaders(env);
   try {
     const a = await fetchImpl(root + "/api/places/autocomplete", { method: "POST", headers, body: JSON.stringify({ input: text.trim(), session: tok }), signal: AbortSignal.timeout(4e3) });
     if (!a.ok) return null;
@@ -180,7 +188,7 @@ export async function suggestPlacesWithIds(env, q, session, bias, fetchImpl = fe
   try {
     const r = await fetchImpl(proxyBase(env, request) + "/api/places/autocomplete", {
       method: "POST",
-      headers: { "content-type": "application/json", Origin: IG_MAPS_ORIGIN },
+      headers: igMapsHeaders(env),
       body: JSON.stringify({ input: q, session: tok, ...(bias ? { bias: { lat: bias.lat, lng: bias.lng } } : {}) }),
       signal: AbortSignal.timeout(4e3)
     });
@@ -203,7 +211,7 @@ export async function orderSuggestionsNearBase(env, q, list, base, fetchImpl = f
   if (same.length < 2) return texts;
   const root = proxyBase(env, request);
   const tok = crypto.randomUUID().replace(/-/g, "");
-  const headers = { "content-type": "application/json", Origin: IG_MAPS_ORIGIN };
+  const headers = igMapsHeaders(env);
   const scored = await Promise.all(same.map(async (c) => {
     try {
       const d = await fetchImpl(root + "/api/places/details", { method: "POST", headers, body: JSON.stringify({ id: c.id, session: tok }), signal: AbortSignal.timeout(3e3) });
