@@ -1931,9 +1931,8 @@ function placesEnabled(env) {
 __name(placesEnabled, "placesEnabled");
 // Dec 10, 2026: address suggestions were off everywhere in Nudge because PLACES_AUTOCOMPLETE was never set in prod.
 // When Nudge's own Places key path is off, fall back to the existing Iron Gate maps proxy (Places API (New)),
-// called server-to-server with one of its allowed browser origins. No Google key is stored for this path.
+// called server-to-server with igMapsHeaders (service key, or the old allowed origin until the key is set). No Google key is stored for this path.
 const IG_MAPS_AUTOCOMPLETE = "https://irongate-maps.irongatevip.workers.dev/api/places/autocomplete";
-const IG_MAPS_ORIGIN = "https://book.irongatevip.com";
 async function placesSuggestions(env, q, session) {
   q = str(q, 120);
   if (q.length < 3) return [];
@@ -1955,7 +1954,7 @@ async function placesSuggestions(env, q, session) {
   try {
     const r = await fetch(IG_MAPS_AUTOCOMPLETE, {
       method: "POST",
-      headers: { "content-type": "application/json", Origin: IG_MAPS_ORIGIN },
+      headers: igMapsHeaders(env),
       body: JSON.stringify({ input: q, session: tok })
     });
     if (!r.ok) return [];
@@ -7700,7 +7699,7 @@ import receiptJs from "./client-receipt.txt";
 import confirmHtml from "./confirm.html";
 import confirmJs from "./client-confirm.txt";
 import { makeRideReminders } from "./ride-reminders-api.js";
-import { nearestSameNamePlace, isBarePlaceName, lookupPoint, suggestPlacesWithIds, orderSuggestionsNearBase } from "./geocode.js";
+import { nearestSameNamePlace, isBarePlaceName, lookupPoint, suggestPlacesWithIds, orderSuggestionsNearBase, igMapsHeaders } from "./geocode.js";
 import bookJsMain from "./client-book.txt";
 import bookCanvasJs from "./client-book-canvas.txt";
 import bookSwJs from "./client-book-sw.txt";

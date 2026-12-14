@@ -37,6 +37,8 @@ TURNSTILE_SITE_KEY = ""
 # ASSISTED_BOOKING_PRICE_ID: Stripe recurring price_... for the $10/month add-on. Created by Jesse in Stripe, never by code. Placeholder.
 # NUDGE_CHAT_URL: origin of the nudge-chat Worker, e.g. https://chat.nudgedispatch.com. Set only after that Worker is deployed.
 ASSISTED_BOOKING_PRICE_ID = ""
+# IG_MAPS_SERVICE_KEY (secret, never here): key for the Iron Gate maps proxy, the same value as the proxy's SERVICE_KEYS
+# entry "nudge=<key>". Unset means Nudge falls back to the old allowed-origin header. wrangler secret put IG_MAPS_SERVICE_KEY
 NUDGE_CHAT_URL = ""
 
 # Shell scripts are .txt so Wrangler imports them as text. The Worker still

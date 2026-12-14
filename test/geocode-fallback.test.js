@@ -49,3 +49,12 @@ test("geocode: no key, or Google throwing, still tries the proxy; nothing found 
   const badDetails = mockFetch({ google: { status: "ZERO_RESULTS" }, suggestions: [{ id: "a", text: "x y z" }], details: { ok: false } });
   assert.equal((await lookupPoint({ GOOGLE_MAPS_SERVER_KEY: "k" }, "x y z", badDetails)).point, null);
 });
+
+test("Iron Gate maps proxy: service key header when IG_MAPS_SERVICE_KEY is set, old origin header otherwise", async () => {
+  const { igMapsHeaders, IG_MAPS_ORIGIN } = await import("../app/geocode.js");
+  const withKey = igMapsHeaders({ IG_MAPS_SERVICE_KEY: " k".padEnd(40, "x") });
+  assert.equal(withKey["x-ig-service-key"], "k".padEnd(39, "x"));
+  assert.equal(withKey.Origin, undefined, "no borrowed Iron Gate origin when the key is set");
+  assert.equal(igMapsHeaders({}).Origin, IG_MAPS_ORIGIN);
+  assert.equal(igMapsHeaders(null).Origin, IG_MAPS_ORIGIN);
+});
