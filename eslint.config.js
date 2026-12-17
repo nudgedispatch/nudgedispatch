@@ -1,6 +1,6 @@
 export default [
   {
-    ignores: ["app/index.js", "dist/**", ".wrangler/**", "node_modules/**"],
+    ignores: ["app/index.js", "dist/**", ".wrangler/**", "node_modules/**", "marketing/**"],
   },
   {
     files: [
