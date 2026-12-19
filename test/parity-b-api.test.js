@@ -38,11 +38,14 @@ test("batch B: return stages, tip in invoice total, driver-only notes, nearest d
     await mkClient(worker, B, "Other Rider");
 
     // ---------- 1. Round-trip return stages ----------
+    // Dec 19, 2026 (migration 0033): a same-day round trip is now two independent legs; each leg runs the one-way steps.
     const round = await mkRide(worker, A, cA, { tripType: "round-trip", returnDate: etDay(2), returnTime: "18:00", driverUserId: sam.id });
-    assert.equal(round.schedule.round, true);
+    assert.equal(round.leg, 1);
+    assert.ok(round.bookingId);
+    assert.equal(round.schedule.round, false);
     assert.equal(round.schedule.nextStep, "En route");
-    const names = ["En route", "Arrived", "Picked up", "Dropped off", "Return on my way", "Return arrived", "Return picked up", "Completed"];
-    const labels = ["On my way", "Arrived", "Picked up", "Dropped off", "Return on my way", "Return arrived", "Return picked up", "Dropped off · complete ride"];
+    const names = ["En route", "Arrived", "Picked up", "Completed"];
+    const labels = ["On my way", "Arrived", "Picked up", "Dropped off · complete ride"];
     let from = "";
     let last;
     for (const [i, name] of names.entries()) {
@@ -56,24 +59,16 @@ test("batch B: return stages, tip in invoice total, driver-only notes, nearest d
       from = name;
     }
     assert.equal(last.status, "completed");
-    assert.ok(last.schedule.returnEnRouteLabel && last.schedule.returnArrivedLabel && last.schedule.returnPickedUpLabel && last.schedule.returnDroppedOffLabel);
-    assert.ok(last.schedule.droppedOffLabel, "first drop-off time kept");
+    const bkAfterLeg1 = await call(worker, "/api/bookings/" + round.bookingId, { session: A.session });
+    assert.equal(bkAfterLeg1.data.booking.statusLabel, "In progress — return pending", "leg 1 done, leg 2 not started");
     // Out of order and one-way rules.
     const round2 = await mkRide(worker, A, cA, { tripType: "round-trip", returnDate: etDay(2), returnTime: "18:00", driverUserId: sam.id, time: "07:00" });
     assert.equal((await step(worker, sam.session, round2.id, "En route", "")).status, 200);
     assert.equal((await step(worker, sam.session, round2.id, "Arrived", "En route")).status, 200);
     assert.equal((await step(worker, sam.session, round2.id, "Picked up", "Arrived")).status, 200);
-    assert.equal((await step(worker, sam.session, round2.id, "Completed", "Picked up")).status, 409, "a round trip can't skip the return");
-    assert.equal((await step(worker, sam.session, round2.id, "Dropped off", "Picked up")).status, 200);
-    const ret = await step(worker, sam.session, round2.id, "Return on my way", "Dropped off");
-    assert.equal(ret.status, 200);
-    assert.equal(ret.data.ride.schedule.nav.label, "Navigate to return pickup");
-    assert.match(ret.data.ride.schedule.nav.url, /destination=1%20Main%20St$|destination=ATL%20Airport/);
-    assert.equal((await step(worker, sam.session, round2.id, "Return arrived", "Return on my way")).status, 200);
-    const undone = await step(worker, sam.session, round2.id, "Return on my way", "Return arrived", true);
-    assert.equal(undone.status, 200);
-    assert.equal(undone.data.ride.schedule.progress, "Return on my way");
-    assert.equal(undone.data.ride.schedule.returnArrivedLabel, null, "undo clears the time");
+    // Dec 19, 2026 (0033): a leg of a two-leg booking has no return stages; Completed follows Picked up.
+    assert.equal((await step(worker, sam.session, round2.id, "Dropped off", "Picked up")).status, 409, "no return stages on a two-leg leg");
+    assert.equal((await step(worker, sam.session, round2.id, "Completed", "Picked up")).status, 200, "a two-leg outbound leg completes like a one-way ride");
     // One-way rides and split round trips keep the old steps.
     const oneWay = await mkRide(worker, A, cA, { driverUserId: sam.id, time: "08:00" });
     assert.equal(oneWay.schedule.round, false);
@@ -87,7 +82,8 @@ test("batch B: return stages, tip in invoice total, driver-only notes, nearest d
     // The invoice names the return times.
     const roundInvoice = await call(worker, `/api/rides/${round.id}/invoice`, { method: "POST", session: A.session, body: {} });
     assert.equal(roundInvoice.status, 200, JSON.stringify(roundInvoice.data));
-    assert.match(roundInvoice.data.invoice.snapshotText, /Return, picked up:/);
+    // Dec 19, 2026 (0033): leg 1's per-ride invoice names the leg; the return is its own leg (booking invoice covers both).
+    assert.match(roundInvoice.data.invoice.snapshotText, /Round trip leg 1 of 2/);
 
     // ---------- 2. Tip flows into the invoice total ----------
     assert.equal((await call(worker, "/api/rides", { method: "POST", session: A.session, body: { clientId: cA, date: etDay(2), time: "10:00", pickup: "P", dropoff: "D", passengers: 1, fare: "100", tip: "abc" } })).status, 400);
@@ -233,6 +229,7 @@ test("batch B: the Worker deployed before migration 0026 keeps working and says 
     assert.equal(ride.driverNotes, "");
     const round = await mkRide(worker, A, cA, { tripType: "round-trip", returnDate: etDay(2), returnTime: "18:00", driverUserId: sam.id, time: "07:00" });
     assert.equal(round.schedule.round, false, "return stages stay off until the database update");
+    // Dec 19, 2026 (0033): this same-day round trip is leg 1 of a two-leg booking carrying half the fare.
     let from = "";
     for (const name of ["En route", "Arrived", "Picked up", "Completed"]) {
       const r = await step(worker, sam.session, round.id, name, from);
@@ -243,7 +240,7 @@ test("batch B: the Worker deployed before migration 0026 keeps working and says 
     assert.equal((await call(worker, `/api/rides/${ride.id}`, { method: "PATCH", session: A.session, body: { notes: "hi", tip: "", driverNotes: "" } })).status, 200, "empty tip and notes are fine");
     const inv = await call(worker, `/api/rides/${round.id}/invoice`, { method: "POST", session: A.session, body: {} });
     assert.equal(inv.status, 200, JSON.stringify(inv.data));
-    assert.equal(inv.data.invoice.amountCents, 10000);
+    assert.equal(inv.data.invoice.amountCents, round.bookingId ? 5000 : 10000);
     // A tip or driver notes can't be saved yet, and nothing is half-saved.
     const noTip = await call(worker, "/api/rides", { method: "POST", session: A.session, body: { clientId: cA, date: etDay(2), time: "10:00", pickup: "P", dropoff: "D", passengers: 1, fare: "50", tip: "5" } });
     assert.equal(noTip.status, 409);
@@ -251,7 +248,7 @@ test("batch B: the Worker deployed before migration 0026 keeps working and says 
     const noNote = await call(worker, `/api/rides/${ride.id}`, { method: "PATCH", session: A.session, body: { driverNotes: "gate 12" } });
     assert.equal(noNote.status, 409);
     const rides = await call(worker, "/api/rides", { session: A.session });
-    assert.equal(rides.data.rides.length, 2, "the refused ride was not created");
+    assert.equal(rides.data.rides.length, 3, "the refused ride was not created (the same-day round trip above is two legs since 0033)");
     // Nearest drivers needs only tables that already exist.
     assert.equal((await call(worker, `/api/rides/${ride.id}/nearest-drivers`, { session: A.session })).status, 200);
     // Applying the migration later makes the same Worker pick the columns up without a restart.

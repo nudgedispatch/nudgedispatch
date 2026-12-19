@@ -815,7 +815,8 @@
     if (!form.date.value) return "Enter the pickup date.";
     if (!form.time.value) return "Choose the pickup time.";
     if (form.tripType.value === "round-trip") {
-      if (form.returnDate.value && !form.returnTime.value) return "Choose the return time.";
+      const rtOnCall = !!(document.querySelector("#returnOnCall") && document.querySelector("#returnOnCall").checked);
+      if (form.returnDate.value && !form.returnTime.value && !rtOnCall) return "Choose the return time, or pick Return on call.";
       if (form.returnTime.value && !form.returnDate.value) return "Enter the return date.";
       if (form.returnDate.value && form.returnDate.value < form.date.value) return "Choose a return date on or after the pickup date.";
     }
@@ -1038,4 +1039,64 @@
       // else: follow href="/" to the app home (new tab, or no app history in this tab).
     });
   }
+})();
+
+;
+// Two-leg round-trip options on the public booking page (Dec 19, 2026).
+// When Round trip is selected: choose a return pickup time, or "on call" (we'll pick you up when you're ready),
+// and choose whether the return stops mirror the outbound stops in reverse order.
+(function () {
+  const form = document.querySelector("form");
+  const anchor = document.querySelector("#returnWhen");
+  if (!form || !anchor || !form.tripType || document.querySelector("#rtOptions")) return;
+  const box = document.createElement("div");
+  box.id = "rtOptions";
+  box.className = "hidden";
+  box.setAttribute("data-field", "return-options");
+  box.innerHTML = '<label class="rt-check"><input type="checkbox" name="returnOnCall" id="returnOnCall"> <span>Return on call: no set return time, pick me up when I\'m ready</span></label>' +
+    '<label class="rt-check"><input type="checkbox" name="returnMirrorStops" id="returnMirrorStops" checked> <span>Return stops mirror my outbound stops (in reverse order)</span></label>';
+  const style = document.createElement("style");
+  style.textContent = "#rtOptions{margin:4px 0 10px}#rtOptions .rt-check{display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:6px 0;min-height:44px}#rtOptions .rt-check input{width:20px;height:20px;margin-top:2px;flex:none}#rtOptions.hidden{display:none}";
+  document.head.appendChild(style);
+  anchor.insertAdjacentElement("afterend", box);
+  const onCall = box.querySelector("#returnOnCall");
+  const mirror = box.querySelector("#returnMirrorStops");
+  function sync() {
+    const round = form.tripType.value === "round-trip";
+    box.classList.toggle("hidden", !round);
+    const rt = form.returnTime;
+    if (rt) {
+      if (onCall.checked && round) {
+        rt.dataset.rtSaved = rt.dataset.rtSaved || rt.value;
+        rt.value = "";
+        rt.disabled = true;
+      } else {
+        if (rt.disabled && rt.dataset.rtSaved) rt.value = rt.dataset.rtSaved;
+        rt.disabled = false;
+      }
+    }
+    const stopsBox = document.querySelector("#stopsList");
+    const hasStops = stopsBox ? [...stopsBox.querySelectorAll(".stop-input")].some((i) => i.value.trim()) : false;
+    mirror.closest("label").style.display = hasStops ? "" : "none";
+  }
+  form.tripType.addEventListener("change", sync);
+  onCall.addEventListener("change", sync);
+  form.addEventListener("input", () => { if (form.tripType.value === "round-trip") sync(); });
+  sync();
+
+  // Send the flags with the booking request, and let an on-call return skip the return-time check.
+  const origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (init && init.method === "POST" && /\/api\/public\/book\//.test(url) && typeof init.body === "string" && form.tripType.value === "round-trip") {
+        const body = JSON.parse(init.body);
+        body.returnOnCall = !!onCall.checked;
+        body.returnMirrorStops = !!mirror.checked;
+        if (onCall.checked) body.returnTime = "";
+        init = { ...init, body: JSON.stringify(body) };
+      }
+    } catch { /* leave the request unchanged */ }
+    return origFetch.call(this, input, init);
+  };
 })();

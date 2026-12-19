@@ -1451,6 +1451,7 @@ function rideJson(row, role = "owner") {
     groupId: row.group_id || "",
     leg: row.leg ?? null,
     isSplitLeg: isSplitLeg(row),
+    ...bookingLegJson(row, owner),
     vehicleName: row.vehicle_name || "",
     hours: row.hours ?? null,
     airport: parseStoredAirport(row.airport_json),
@@ -2054,13 +2055,18 @@ function quoteSplitOpts(row) {
   }
 }
 __name(quoteSplitOpts, "quoteSplitOpts");
-function readReturnWhen(tripType, date, body) {
-  const returnDate = str(body.returnDate, 10);
-  const returnTime = str(body.returnTime, 5);
+function readReturnWhen(tripType, date, body, onCall = false) {
+  let returnDate = str(body.returnDate, 10);
+  let returnTime = str(body.returnTime, 5);
   if (tripType !== "round-trip") return { returnDate: "", returnTime: "" };
+  if (onCall) {
+    // On call ("text when ready"): the return has a date (default the pickup date) and no pickup time.
+    returnTime = "";
+    if (!returnDate) returnDate = date || "";
+  }
   if (returnDate && !validDate(returnDate)) return { error: "Enter a valid return date." };
   if (returnTime && !validTime(returnTime)) return { error: "Enter a valid return time." };
-  if (returnDate && !returnTime) return { error: "Enter the return time." };
+  if (returnDate && !returnTime && !onCall) return { error: "Enter the return time." };
   if (returnTime && !returnDate) return { error: "Enter the return date." };
   if (returnDate && date && returnDate < date) return { error: "Choose a return date on or after the pickup date." };
   return { returnDate, returnTime };
@@ -2140,7 +2146,9 @@ async function postPublicBook(request, env, slug) {
   const trip = readTrip({ ...body, pickup, dropoff, vehicle: vehicleRow ? vehicleRow.id : "" }, sheet);
   trip.airport = placed.airport || null;
   if (tripTypeIn === "hourly" && trip.hours === null) return fail(400, "Choose how many hours.");
-  const ret = readReturnWhen(trip.tripType, date, body);
+  const onCallFlag = readOnCallFlag(body);
+  const mirrorStops = readMirrorStopsFlag(body);
+  const ret = readReturnWhen(trip.tripType, date, body, onCallFlag === true);
   if (ret.error) return fail(400, ret.error);
   // Server-side estimate only. Any price fields in the request body are ignored.
   // A trip with stops gets no automatic estimate: the operator prices it on approval.
@@ -2159,12 +2167,19 @@ async function postPublicBook(request, env, slug) {
     clientId = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO clients (id, company_id, name, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(clientId, company.id, name, phone, email, "", now, now).run();
   }
-  const split = shouldSplitRoundTrip(trip.tripType, date, ret.returnDate, ret.returnTime);
+  const bookingSchema = await hasBookingSchema(env);
+  const twoLeg = bookingSchema && wantsTwoLegBooking(trip.tripType, ret.returnDate, ret.returnTime, onCallFlag);
+  const split = twoLeg || shouldSplitRoundTrip(trip.tripType, date, ret.returnDate, ret.returnTime);
   const sameDayReturn = !!(trip.tripType === "round-trip" && ret.returnDate && ret.returnTime && !split);
+  const leg2 = buildLeg2Defaults(
+    { date, pickup, dropoff, stops },
+    { date: ret.returnDate || date, time: ret.returnTime, onCall: onCallFlag === true || (twoLeg && !ret.returnTime), mirrorStops, ...(twoLeg && body.returnDropoff ? { dropoff: str(body.returnDropoff, 200) } : {}), ...(twoLeg && Array.isArray(body.returnStops) ? { stops: readStops(body.returnStops).stops || [] } : {}), ...(twoLeg && body.returnPickup ? { pickup: str(body.returnPickup, 200) } : {}) }
+  );
   const fares = quoted ? splitRoundTripFareCents(quoted.totalCents, { oneWayCents: quoted.oneWayCents, factor: quoted.roundTripFactor }) : { outboundCents: 0, returnCents: 0 };
   const rideId = crypto.randomUUID();
   const returnId = split ? crypto.randomUUID() : "";
   const groupId = split ? roundTripGroupId(rideId) : "";
+  const bookingId = twoLeg ? bookingIdFor(rideId) : "";
   const qJson = bookingQuoteJson(quoted, now);
   const base = {
     companyId: company.id, clientId, passengers, flight, notes, now,
@@ -2185,12 +2200,22 @@ async function postPublicBook(request, env, slug) {
   if (split) {
     const backAirport = flipAirport(placed.airport);
     statements.push(insertRequestedRide(env, {
-      ...base, id: returnId, date: ret.returnDate, time: ret.returnTime, pickup: dropoff, dropoff: pickup,
+      ...base, id: returnId, date: twoLeg ? leg2.date : ret.returnDate, time: twoLeg ? leg2.time : ret.returnTime,
+      pickup: twoLeg ? leg2.pickup : dropoff, dropoff: twoLeg ? leg2.dropoff : pickup,
       quoteCents: quoted ? fares.returnCents : null,
       airportJson: backAirport ? JSON.stringify(backAirport) : null,
-      stopsJson: stopsToStored([]),
+      stopsJson: stopsToStored(twoLeg ? leg2.stops : []),
       returnDate: "", returnTime: "", groupId, leg: 2
     }));
+    if (twoLeg) {
+      statements.push(...bookingContainerStatements(env, {
+        bookingId, companyId: company.id, clientId, groupId, leg1Id: rideId, leg2Id: returnId, now,
+        contactName: name, contactPhone: phone, contactEmail: email,
+        quoteCents: quoted ? quoted.totalCents : null, totalCents: null, status: "pending_approval",
+        returnMode: leg2.returnMode, mirrorStops, notes, source: "booking-page",
+        leg1Split: quoted ? fares.outboundCents : null, leg2Split: quoted ? fares.returnCents : null
+      }));
+    }
   }
   await env.DB.batch(statements);
   await autoRestoreClient(env, company.id, clientId, rideId, "", "booking-page");
@@ -2294,7 +2319,8 @@ async function decideBooking(request, env, id, decision) {
     finalCents = parseFare(fareRaw);
     if (finalCents === null) return fail(400, "Enter the final price in dollars, such as 125 or 125.50.");
     let driverId = user.accountKind === "individual" ? user.userId : existing.driver_user_id;
-    const splitOnApprove = !isSplitLeg(existing) && shouldSplitRoundTrip(existing.trip_type, existing.pickup_date, existing.return_date, existing.return_time);
+    const twoLegOnApprove = !isSplitLeg(existing) && await hasBookingSchema(env) && wantsTwoLegBooking(existing.trip_type, existing.return_date, existing.return_time, null);
+    const splitOnApprove = twoLegOnApprove || (!isSplitLeg(existing) && shouldSplitRoundTrip(existing.trip_type, existing.pickup_date, existing.return_date, existing.return_time));
     if (user.accountKind === "fleet") {
       if (body.driverUserId !== void 0) {
         // The dispatcher's choice on the approve form wins. "" or null means leave it unassigned.
@@ -2318,8 +2344,13 @@ async function decideBooking(request, env, id, decision) {
       const returnId = crypto.randomUUID();
       const groupId = roundTripGroupId(existing.id);
       const backAirport = flipAirport(parseStoredAirport(existing.airport_json));
+      const approveLeg2 = buildLeg2Defaults(
+        { date: existing.pickup_date, pickup: existing.pickup, dropoff: existing.dropoff, stops: parseStoredStops(existing.stops_json) },
+        { date: existing.return_date, time: existing.return_time, mirrorStops: true }
+      );
+      const approveBookingId = twoLegOnApprove ? bookingIdFor(existing.id) : "";
       try {
-        await env.DB.batch([
+        const approveStmts = [
           env.DB.prepare("UPDATE rides SET approval = 'approved', status = 'scheduled', driver_user_id = ?, fare_cents = ?, return_date = '', return_time = '', group_id = ?, leg = 1, updated_at = ? WHERE company_id = ? AND id = ? AND approval = 'requested'").bind(driverId, fares.outboundCents, groupId, now, user.companyId, id),
           env.DB.prepare(
             `INSERT INTO rides (id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, approval, source, trip_type, vehicle_name, hours, quote_cents, quote_json, airport_json, luggage, stops_json, return_date, return_time, group_id, leg)
@@ -2328,9 +2359,29 @@ async function decideBooking(request, env, id, decision) {
             returnId, user.companyId, existing.client_id, driverId, existing.return_date, existing.return_time, existing.dropoff, existing.pickup,
             existing.passengers, existing.flight, fares.returnCents, existing.notes, now, now, existing.source || "booking-page",
             existing.trip_type, existing.vehicle_name, existing.hours, existing.quote_cents, existing.quote_json,
-            backAirport ? JSON.stringify(backAirport) : null, existing.luggage, stopsToStored([]), groupId
+            backAirport ? JSON.stringify(backAirport) : null, existing.luggage, stopsToStored(twoLegOnApprove ? approveLeg2.stops : []), groupId
           )
-        ]);
+        ];
+        if (twoLegOnApprove) {
+          approveStmts[1] = env.DB.prepare(
+            "INSERT INTO rides (id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, approval, source, trip_type, vehicle_name, hours, quote_cents, quote_json, airport_json, luggage, stops_json, return_date, return_time, group_id, leg)" +
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 2)"
+          ).bind(
+            returnId, user.companyId, existing.client_id, driverId, approveLeg2.date, approveLeg2.time, approveLeg2.pickup, approveLeg2.dropoff,
+            existing.passengers, existing.flight, fares.returnCents, existing.notes, now, now, existing.source || "booking-page",
+            existing.trip_type, existing.vehicle_name, existing.hours, existing.quote_cents, existing.quote_json,
+            backAirport ? JSON.stringify(backAirport) : null, existing.luggage, stopsToStored(approveLeg2.stops), groupId
+          );
+          const c = await env.DB.prepare("SELECT name, phone, email FROM clients WHERE company_id = ? AND id = ?").bind(user.companyId, existing.client_id).first();
+          approveStmts.push(...bookingContainerStatements(env, {
+            bookingId: approveBookingId, companyId: user.companyId, clientId: existing.client_id, groupId, leg1Id: id, leg2Id: returnId, now,
+            contactName: c ? c.name : "", contactPhone: c ? c.phone : "", contactEmail: c ? c.email : "",
+            quoteCents: existing.quote_cents ?? null, totalCents: finalCents, status: "scheduled",
+            returnMode: "scheduled", mirrorStops: true, notes: existing.notes, source: existing.source || "booking-page",
+            leg1Split: fares.outboundCents, leg2Split: fares.returnCents
+          }));
+        }
+        await env.DB.batch(approveStmts);
       } catch (error) {
         if (isConstraintError(error)) return fail(409, "This request has already been decided.");
         throw error;
@@ -2341,6 +2392,33 @@ async function decideBooking(request, env, id, decision) {
       const row = await ownedRide(env, user, id);
       const back = await ownedRide(env, user, returnId);
       return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId, ids: [id, returnId], ...driverNote(pick) });
+    }
+    if (existing.booking_id && existing.group_id && await hasBookingSchema(env)) {
+      // Two-leg booking request: approving either leg approves its still-requested sibling too (one request, one decision).
+      const legs = await bookingLegs(env, user.companyId, existing.booking_id);
+      const leg1 = legs.leg1 || existing;
+      const leg2 = legs.leg2;
+      // The approve form is per leg and pre-fills that leg's estimate share, so the typed price is this leg's fare.
+      // The sibling leg keeps the fare share it was given (its estimate share), unless it already has its own.
+      const target = existing;
+      const sibling = leg1 && leg1.id === target.id ? leg2 : leg1;
+      const siblingCents = sibling ? (Number(sibling.fare_cents) || Number(sibling.quote_cents) || 0) : 0;
+      const stmts = [env.DB.prepare("UPDATE rides SET approval = 'approved', status = 'scheduled', driver_user_id = COALESCE(driver_user_id, ?), fare_cents = ?, fare_split = ?, updated_at = ? WHERE company_id = ? AND id = ? AND approval = 'requested'").bind(driverId, finalCents, finalCents, now, user.companyId, target.id)];
+      if (sibling && sibling.approval === "requested") stmts.push(env.DB.prepare("UPDATE rides SET approval = 'approved', status = 'scheduled', driver_user_id = COALESCE(driver_user_id, ?), fare_cents = ?, fare_split = ?, updated_at = ? WHERE company_id = ? AND id = ? AND approval = 'requested'").bind(driverId, siblingCents, siblingCents, now, user.companyId, sibling.id));
+      stmts.push(env.DB.prepare("UPDATE bookings SET total_cents = ?, status = 'scheduled', updated_at = ? WHERE company_id = ? AND id = ?").bind(finalCents + siblingCents, now, user.companyId, existing.booking_id));
+      try {
+        const out = await env.DB.batch(stmts);
+        result = { meta: { changes: out[0] && out[0].meta ? out[0].meta.changes : 0 } };
+      } catch (error) {
+        if (isConstraintError(error)) return fail(409, "This request has already been decided.");
+        throw error;
+      }
+      if (!result.meta.changes) return fail(409, "This request has already been decided.");
+      queueRideAlert(request, env, user, leg1.id, driverId, "assigned");
+      if (leg2) queueRideAlert(request, env, user, leg2.id, driverId, "assigned");
+      const row = await ownedRide(env, user, target.id);
+      const back = sibling ? await ownedRide(env, user, sibling.id) : null;
+      return json({ ok: true, ride: row ? rideJson(row, user.role) : null, returnRide: back ? rideJson(back, user.role) : null, groupId: existing.group_id, bookingId: existing.booking_id, ids: [target.id, sibling ? sibling.id : ""].filter(Boolean), ...driverNote(pick) });
     }
     result = await env.DB.prepare("UPDATE rides SET approval = 'approved', status = 'scheduled', driver_user_id = ?, fare_cents = ?, updated_at = ? WHERE company_id = ? AND id = ? AND approval = 'requested'").bind(driverId, finalCents, now, user.companyId, id).run();
     if (result.meta.changes) queueRideAlert(request, env, user, id, driverId, "assigned");
@@ -3356,6 +3434,450 @@ const RR = makeRideReminders({
   companyOpen: cbCompanyOpen, notifyOwners: notifyOwnersRide
 });
 const DOCS_DEPS = { authed, platformUser, json, fail, isResponse, ownerOnly, ownedRide };
+
+// ---- Two-leg round-trip bookings (Dec 19, 2026, migration 0033) ----
+// After a leg's status / progress changes: record a completed outcome and refresh the container status.
+async function afterLegChange(env, companyId, before) {
+  try {
+    if (!await hasBookingSchema(env)) return;
+    const row = await env.DB.prepare("SELECT booking_id, status, leg_outcome FROM rides WHERE company_id = ? AND id = ?").bind(companyId, before.id).first();
+    if (!row || !row.booking_id) return;
+    if (row.status === "completed" && row.leg_outcome !== "completed") {
+      await env.DB.prepare("UPDATE rides SET leg_outcome = 'completed' WHERE company_id = ? AND id = ?").bind(companyId, before.id).run();
+    } else if (row.status !== "completed" && row.leg_outcome === "completed") {
+      await env.DB.prepare("UPDATE rides SET leg_outcome = '' WHERE company_id = ? AND id = ?").bind(companyId, before.id).run();
+    } else if (row.status === "cancelled" && !row.leg_outcome) {
+      await env.DB.prepare("UPDATE rides SET leg_outcome = 'cancelled' WHERE company_id = ? AND id = ?").bind(companyId, before.id).run();
+    }
+    await syncBookingStatus(env, companyId, row.booking_id);
+  } catch (error) {
+    console.log(JSON.stringify({ level: "warn", msg: "booking status sync", name: error instanceof Error ? error.name : "Error" }));
+  }
+}
+__name(afterLegChange, "afterLegChange");
+
+// One bookings row (client, contact, booking-level quote/total, derived status) owns two independent
+// rides rows: leg 1 outbound and leg 2 return. Both legs share booking_id and group_id.
+var BOOKING_NEEDS_DB_UPDATE = "Round-trip bookings need a database update first.";
+function bookingLegJson(row, owner) {
+  if (!row || row.booking_id === void 0) return {};
+  const leg = legLifecycleStatus(row);
+  const out = {
+    bookingId: row.booking_id || "",
+    returnMode: row.booking_id ? (row.return_mode || "scheduled") : "",
+    customerReadyAt: row.customer_ready_at || "",
+    legOutcome: row.leg_outcome || "",
+    legStatus: row.booking_id ? leg.key : "",
+    legStatusLabel: row.booking_id ? leg.label : ""
+  };
+  if (owner) out.fareSplitCents = row.fare_split == null ? null : Number(row.fare_split);
+  return out;
+}
+__name(bookingLegJson, "bookingLegJson");
+
+async function bookingLegs(env, companyId, bookingId) {
+  const rows = await env.DB.prepare((await rideSelect(env)) + " WHERE r.company_id = ? AND r.booking_id = ? ORDER BY r.leg").bind(companyId, bookingId).all();
+  const list = rows.results || [];
+  return { list, leg1: list.find((r) => Number(r.leg) === 1) || null, leg2: list.find((r) => Number(r.leg) === 2) || null };
+}
+__name(bookingLegs, "bookingLegs");
+
+async function syncBookingStatus(env, companyId, bookingId) {
+  if (!bookingId || !await hasBookingSchema(env)) return null;
+  const { leg1, leg2 } = await bookingLegs(env, companyId, bookingId);
+  if (!leg1 && !leg2) return null;
+  const derived = deriveBookingStatus(leg1, leg2);
+  await env.DB.prepare("UPDATE bookings SET status = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(derived.key, Date.now(), companyId, bookingId).run();
+  return derived;
+}
+__name(syncBookingStatus, "syncBookingStatus");
+
+// Statements that attach a container to two legs that already exist (or are inserted in the same batch).
+function bookingContainerStatements(env, b) {
+  const now = b.now || Date.now();
+  return [
+    env.DB.prepare(
+      "INSERT INTO bookings (id, company_id, client_id, group_id, contact_name, contact_phone, contact_email, trip_type, quote_cents, total_cents, payment, status, return_mode, mirror_stops, notes, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'round-trip', ?, ?, 'unpaid', ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(b.bookingId, b.companyId, b.clientId, b.groupId, b.contactName || "", b.contactPhone || "", b.contactEmail || "", b.quoteCents ?? null, b.totalCents ?? null, b.status || "scheduled", b.returnMode || "scheduled", b.mirrorStops === false ? 0 : 1, b.notes || "", b.source || "", now, now),
+    env.DB.prepare("UPDATE rides SET booking_id = ?, fare_split = ? WHERE company_id = ? AND id = ?").bind(b.bookingId, b.leg1Split ?? null, b.companyId, b.leg1Id),
+    env.DB.prepare("UPDATE rides SET booking_id = ?, return_mode = ?, fare_split = ? WHERE company_id = ? AND id = ?").bind(b.bookingId, b.returnMode || "scheduled", b.leg2Split ?? null, b.companyId, b.leg2Id)
+  ];
+}
+__name(bookingContainerStatements, "bookingContainerStatements");
+
+// Owner/dispatcher view of one booking: container + both legs with their independent state.
+function bookingJson(b, legs, role) {
+  const derived = deriveBookingStatus(legs.leg1, legs.leg2);
+  const legOut = (r) => r ? rideJson(r, role) : null;
+  const leg1 = legs.leg1, leg2 = legs.leg2;
+  const sum = (leg1 ? Number(leg1.fare_cents) || 0 : 0) + (leg2 ? Number(leg2.fare_cents) || 0 : 0);
+  return {
+    id: b.id,
+    groupId: b.group_id || "",
+    clientId: b.client_id,
+    clientName: (leg1 || leg2 || {}).client_name || b.contact_name || "",
+    contactName: b.contact_name || "",
+    contactPhone: b.contact_phone || "",
+    contactEmail: b.contact_email || "",
+    tripType: b.trip_type || "round-trip",
+    quoteCents: b.quote_cents == null ? null : Number(b.quote_cents),
+    totalCents: b.total_cents == null ? sum : Number(b.total_cents),
+    legsFareCents: sum,
+    payment: b.payment || "unpaid",
+    status: derived.key,
+    statusLabel: derived.label,
+    returnMode: b.return_mode || "scheduled",
+    mirrorStops: Number(b.mirror_stops) !== 0,
+    invoiceId: b.invoice_id || "",
+    notes: b.notes || "",
+    source: b.source || "",
+    leg1Id: leg1 ? leg1.id : "",
+    leg2Id: leg2 ? leg2.id : "",
+    legs: [legOut(leg1), legOut(leg2)].filter(Boolean),
+    createdAt: b.created_at,
+    updatedAt: b.updated_at
+  };
+}
+__name(bookingJson, "bookingJson");
+
+async function ownedBooking(env, user, id) {
+  if (!BOOKING_ID_RE.test(id)) return null;
+  return env.DB.prepare("SELECT * FROM bookings WHERE company_id = ? AND id = ?").bind(user.companyId, id).first();
+}
+__name(ownedBooking, "ownedBooking");
+
+async function bookingResponse(env, user, b, extra = {}, status = 200) {
+  const legs = await bookingLegs(env, user.companyId, b.id);
+  const fresh = await env.DB.prepare("SELECT * FROM bookings WHERE company_id = ? AND id = ?").bind(user.companyId, b.id).first();
+  return json({ ok: true, booking: bookingJson(fresh || b, legs, user.role), ...extra }, status);
+}
+__name(bookingResponse, "bookingResponse");
+
+async function requireBookingOwner(request, env, write) {
+  const user = await authed(request, env, write);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  if (!await hasBookingSchema(env)) return fail(409, BOOKING_NEEDS_DB_UPDATE);
+  return user;
+}
+__name(requireBookingOwner, "requireBookingOwner");
+
+async function listBookings(request, env) {
+  const user = await requireBookingOwner(request, env, false);
+  if (isResponse(user)) return user;
+  const rows = await env.DB.prepare("SELECT * FROM bookings WHERE company_id = ? ORDER BY created_at DESC LIMIT 200").bind(user.companyId).all();
+  const out = [];
+  for (const b of rows.results || []) out.push(bookingJson(b, await bookingLegs(env, user.companyId, b.id), user.role));
+  return json({ ok: true, bookings: out });
+}
+__name(listBookings, "listBookings");
+
+async function getBooking(request, env, id) {
+  const user = await requireBookingOwner(request, env, false);
+  if (isResponse(user)) return user;
+  const b = await ownedBooking(env, user, id);
+  if (!b) return fail(404, "Booking not found.");
+  await syncBookingStatus(env, user.companyId, b.id);
+  return bookingResponse(env, user, b);
+}
+__name(getBooking, "getBooking");
+
+// Booking-level quote / total / payment / notes.
+async function patchBooking(request, env, id) {
+  const user = await requireBookingOwner(request, env, true);
+  if (isResponse(user)) return user;
+  const b = await ownedBooking(env, user, id);
+  if (!b) return fail(404, "Booking not found.");
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  const sets = [];
+  const vals = [];
+  for (const [key, col] of [["total", "total_cents"], ["quote", "quote_cents"]]) {
+    if (body[key] === void 0) continue;
+    const cents = readMoneyCents(body[key]);
+    if (cents === void 0) return fail(400, "Enter the " + key + " in dollars, such as 125 or 125.50.");
+    sets.push(col + " = ?");
+    vals.push(cents);
+  }
+  if (body.payment !== void 0) {
+    const pay = str(body.payment, 20);
+    if (!["unpaid", "invoiced", "paid"].includes(pay)) return fail(400, "Payment must be unpaid, invoiced, or paid.");
+    sets.push("payment = ?");
+    vals.push(pay);
+  }
+  if (body.notes !== void 0) {
+    sets.push("notes = ?");
+    vals.push(str(body.notes, 2e3));
+  }
+  if (!sets.length) return fail(400, "Nothing to update.");
+  const now = Date.now();
+  const stmts = [env.DB.prepare("UPDATE bookings SET " + sets.join(", ") + ", updated_at = ? WHERE company_id = ? AND id = ?").bind(...vals, now, user.companyId, id)];
+  if (body.payment !== void 0) stmts.push(env.DB.prepare("UPDATE rides SET payment = ?, updated_at = ? WHERE company_id = ? AND booking_id = ?").bind(str(body.payment, 20), now, user.companyId, id));
+  await env.DB.batch(stmts);
+  return bookingResponse(env, user, b);
+}
+__name(patchBooking, "patchBooking");
+
+// Edit one leg on its own: leg 2 pickup / stops / drop-off / date / time / return mode, driver, fare split, outcome.
+async function patchBookingLeg(request, env, id, legNo) {
+  const user = await requireBookingOwner(request, env, true);
+  if (isResponse(user)) return user;
+  const b = await ownedBooking(env, user, id);
+  if (!b) return fail(404, "Booking not found.");
+  const legs = await bookingLegs(env, user.companyId, id);
+  const leg = legNo === 1 ? legs.leg1 : legs.leg2;
+  if (!leg) return fail(404, "Leg not found.");
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  const sets = [];
+  const vals = [];
+  const now = Date.now();
+  if (body.date !== void 0) {
+    const d = str(body.date, 10);
+    if (!validDate(d)) return fail(400, "Enter a valid date.");
+    sets.push("pickup_date = ?"); vals.push(d);
+  }
+  let mode = leg.return_mode || "scheduled";
+  if (legNo === 2 && (body.returnMode !== void 0 || body.return_mode !== void 0 || body.onCall !== void 0)) {
+    const flag = readOnCallFlag(body);
+    if (flag === null) return fail(400, "Return mode must be scheduled or on_call.");
+    mode = flag ? "on_call" : "scheduled";
+    sets.push("return_mode = ?"); vals.push(mode);
+    if (flag) { sets.push("pickup_time = ?"); vals.push(""); }
+  }
+  if (body.time !== void 0) {
+    const t = str(body.time, 5);
+    if (t) {
+      if (!validTime(t)) return fail(400, "Enter a valid time.");
+      mode = "scheduled";
+      if (legNo === 2) { sets.push("return_mode = ?"); vals.push("scheduled"); }
+    } else if (legNo !== 2 || mode !== "on_call") {
+      return fail(400, "Enter the pickup time.");
+    }
+    sets.push("pickup_time = ?"); vals.push(t);
+  }
+  if (legNo === 2 && mode === "scheduled" && body.time === void 0 && !leg.pickup_time && sets.includes("return_mode = ?")) return fail(400, "Enter the return pickup time, or keep it on call.");
+  for (const [key, col, label] of [["pickup", "pickup", "pickup"], ["dropoff", "dropoff", "drop-off"]]) {
+    if (body[key] === void 0) continue;
+    const v = str(body[key], 200);
+    if (!v) return fail(400, "Enter the " + label + " address.");
+    sets.push(col + " = ?"); vals.push(v);
+  }
+  if (body.stops !== void 0) {
+    const st = readStops(body.stops);
+    if (st.error) return fail(400, st.error);
+    sets.push("stops_json = ?"); vals.push(stopsToStored(st.stops));
+  }
+  if (body.fareSplit !== void 0) {
+    const cents = readMoneyCents(body.fareSplit);
+    if (cents === void 0) return fail(400, "Enter the fare split in dollars, such as 60 or 60.50.");
+    sets.push("fare_split = ?"); vals.push(cents);
+  }
+  let outcomeStmt = null;
+  if (body.outcome !== void 0) {
+    const o = str(body.outcome, 20).toLowerCase().replace("-", "_");
+    if (!["", "completed", "cancelled", "no_show"].includes(o)) return fail(400, "Outcome must be completed, cancelled, no_show, or blank.");
+    if (o === "completed") {
+      sets.push("status = 'completed'", "progress = 'Completed'", "leg_outcome = 'completed'");
+    } else if (o === "cancelled" || o === "no_show") {
+      if (leg.status === "completed") return fail(409, "A completed leg stays on the books.");
+      sets.push("status = 'cancelled'");
+      sets.push("leg_outcome = ?"); vals.push(o);
+    } else {
+      if (leg.approval === "declined") return fail(409, "A declined request stays on the books.");
+      sets.push("status = 'scheduled'", "leg_outcome = ''");
+    }
+    outcomeStmt = o;
+  }
+  let driverChange = null;
+  if (body.driverUserId !== void 0) {
+    if (user.accountKind !== "fleet") return fail(403, "An individual account cannot assign drivers.");
+    const driverId = body.driverUserId === null || body.driverUserId === "" ? null : str(body.driverUserId, 36);
+    if (driverId) {
+      const member = await env.DB.prepare(
+        "SELECT m.role FROM memberships m LEFT JOIN drivers d ON d.user_id = m.user_id AND d.company_id = m.company_id WHERE m.company_id = ? AND m.user_id = ? AND d.deleted_at IS NULL"
+      ).bind(user.companyId, driverId).first();
+      if (!member) return fail(404, "That driver is not in this company.");
+      const blocked = await driverAssignBlock(env, user.companyId, driverId);
+      if (blocked) return fail(409, blocked);
+    }
+    driverChange = driverId;
+    sets.push("driver_user_id = ?"); vals.push(driverId);
+  }
+  if (!sets.length) return fail(400, "Nothing to update.");
+  sets.push("updated_at = ?"); vals.push(now);
+  await env.DB.prepare("UPDATE rides SET " + sets.join(", ") + " WHERE company_id = ? AND id = ?").bind(...vals, user.companyId, leg.id).run();
+  if (outcomeStmt === "cancelled" || outcomeStmt === "no_show") {
+    if (leg.status !== "cancelled") await snapshotRide(env, user, leg.id, "cancelled");
+    if (leg.driver_user_id) queueRideAlert(request, env, user, leg.id, leg.driver_user_id, "cancelled");
+  }
+  if (driverChange !== null && driverChange !== leg.driver_user_id) {
+    if (driverChange) queueRideAlert(request, env, user, leg.id, driverChange, "assigned");
+    if (leg.driver_user_id) queueRideAlert(request, env, user, leg.id, leg.driver_user_id, "unassigned");
+  }
+  if (legNo === 2 && sets.includes("return_mode = ?")) {
+    await env.DB.prepare("UPDATE bookings SET return_mode = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(mode, now, user.companyId, id).run();
+  }
+  await syncBookingStatus(env, user.companyId, id);
+  return bookingResponse(env, user, b);
+}
+__name(patchBookingLeg, "patchBookingLeg");
+
+// Per-leg cancel / no-show. Only this leg changes; the other leg keeps its own status.
+async function setLegOutcomeRoute(request, env, rideId, outcome) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  const denied = ownerOnly(user);
+  if (denied) return denied;
+  const existing = await ownedRide(env, user, rideId);
+  if (!existing) return fail(404, "Ride not found.");
+  if (existing.approval === "requested") return fail(409, "Decline this request instead of cancelling.");
+  if (existing.approval === "declined") return fail(409, "A declined request stays on the books.");
+  if (existing.status === "completed") return fail(409, "A completed ride stays on the books. Change the payment status if you need to.");
+  const now = Date.now();
+  const schema = await hasBookingSchema(env);
+  if (schema) {
+    await env.DB.prepare("UPDATE rides SET status = 'cancelled', leg_outcome = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(outcome, now, user.companyId, rideId).run();
+  } else {
+    await env.DB.prepare("UPDATE rides SET status = 'cancelled', updated_at = ? WHERE company_id = ? AND id = ?").bind(now, user.companyId, rideId).run();
+  }
+  if (existing.status !== "cancelled") {
+    await snapshotRide(env, user, rideId, "cancelled");
+    await CB_EXTRAS.cbLedger(env, rideId, user.companyId, "void");
+    if (existing.driver_user_id) queueRideAlert(request, env, user, rideId, existing.driver_user_id, "cancelled");
+  }
+  const bookingStatus = schema && existing.booking_id ? await syncBookingStatus(env, user.companyId, existing.booking_id) : null;
+  const row = await ownedRide(env, user, rideId);
+  return json({ ok: true, ride: row ? rideJson(row, user.role) : null, outcome, ...(bookingStatus ? { bookingStatus: bookingStatus.key, bookingStatusLabel: bookingStatus.label } : {}) });
+}
+__name(setLegOutcomeRoute, "setLegOutcomeRoute");
+
+// Mark the return customer ready (owner/dispatcher, or the driver assigned to leg 2).
+async function markCustomerReady(request, env, targetId) {
+  const user = await authed(request, env, true);
+  if (isResponse(user)) return user;
+  if (!await hasBookingSchema(env)) return fail(409, BOOKING_NEEDS_DB_UPDATE);
+  let leg2 = null;
+  if (BOOKING_ID_RE.test(targetId)) {
+    leg2 = (await bookingLegs(env, user.companyId, targetId)).leg2;
+  } else {
+    const row = await ownedRide(env, user, targetId);
+    if (row && row.booking_id) {
+      const legs = await bookingLegs(env, user.companyId, row.booking_id);
+      leg2 = legs.leg2;
+    }
+  }
+  if (!leg2) return fail(404, "Return leg not found.");
+  if (user.role !== "owner" && leg2.driver_user_id !== user.userId) return fail(404, "Return leg not found.");
+  if (leg2.approval === "requested" || leg2.approval === "declined") return fail(409, "Approve this request first.");
+  if (leg2.status !== "scheduled") return fail(409, "The return leg is no longer scheduled.");
+  const body = await readOptionalJson(request);
+  if (isResponse(body)) return body;
+  const now = Date.now();
+  const sets = ["customer_ready_at = ?"];
+  const vals = [leg2.customer_ready_at || String(now)];
+  if (body.time !== void 0 && str(body.time, 5)) {
+    const t = str(body.time, 5);
+    if (!validTime(t)) return fail(400, "Enter a valid pickup time.");
+    sets.push("pickup_time = ?", "return_mode = 'scheduled'");
+    vals.push(t);
+  }
+  if (body.date !== void 0 && str(body.date, 10)) {
+    const d = str(body.date, 10);
+    if (!validDate(d)) return fail(400, "Enter a valid date.");
+    sets.push("pickup_date = ?");
+    vals.push(d);
+  }
+  sets.push("updated_at = ?"); vals.push(now);
+  await env.DB.prepare("UPDATE rides SET " + sets.join(", ") + " WHERE company_id = ? AND id = ?").bind(...vals, user.companyId, leg2.id).run();
+  const bookingStatus = await syncBookingStatus(env, user.companyId, leg2.booking_id);
+  const row = await ownedRide(env, user, leg2.id);
+  if (user.role === "owner" && leg2.driver_user_id && !leg2.customer_ready_at) queueRideAlert(request, env, user, leg2.id, leg2.driver_user_id, "assigned");
+  return json({ ok: true, ride: row ? rideJson(row, user.role) : null, bookingId: leg2.booking_id, customerReadyAt: vals[0], ...(bookingStatus ? { bookingStatus: bookingStatus.key, bookingStatusLabel: bookingStatus.label } : {}) });
+}
+__name(markCustomerReady, "markCustomerReady");
+
+// Booking-level invoice: one invoice for the whole round trip, attached to leg 1. Per-ride invoices keep working.
+async function createBookingInvoice(request, env, id) {
+  const user = await requireBookingOwner(request, env, true);
+  if (isResponse(user)) return user;
+  const b = await ownedBooking(env, user, id);
+  if (!b) return fail(404, "Booking not found.");
+  const legs = await bookingLegs(env, user.companyId, id);
+  if (!legs.leg1 || !legs.leg2) return fail(409, "This booking is missing a leg.");
+  if (b.invoice_id) {
+    const existing = await env.DB.prepare("SELECT id FROM invoices WHERE company_id = ? AND id = ?").bind(user.companyId, b.invoice_id).first();
+    if (existing) return getInvoice(request, env, existing.id);
+  }
+  const derived = deriveBookingStatus(legs.leg1, legs.leg2);
+  const done = (r) => ["completed", "cancelled", "no_show", "declined"].includes(legLifecycleStatus(r).key);
+  if (!done(legs.leg1) || !done(legs.leg2)) return fail(409, "Finish both legs (or cancel / no-show a leg) before creating the booking invoice. Status: " + derived.label + ".");
+  const prior = await env.DB.prepare("SELECT id, ride_id FROM invoices WHERE company_id = ? AND ride_id IN (?, ?)").bind(user.companyId, legs.leg1.id, legs.leg2.id).all();
+  if ((prior.results || []).length) return fail(409, "A leg of this booking already has its own invoice. Use the per-leg invoices instead.");
+  const settings = await loadSettings(env, user.companyId);
+  if (!settings || !settings.business_name) return fail(400, "Add your business name in More before creating an invoice.");
+  const client = await ownedClient(env, user.companyId, b.client_id);
+  const body = await readOptionalJson(request);
+  if (isResponse(body)) return body;
+  const extra = readAddons(body.addons);
+  if (extra.error) return fail(400, extra.error);
+  const billable = [legs.leg1, legs.leg2].filter((r) => legLifecycleStatus(r).key === "completed");
+  const legsTotal = billable.reduce((n, r) => n + (Number(r.fare_cents) || 0), 0);
+  const bothDone = billable.length === 2;
+  const fare = bothDone && b.total_cents != null ? Number(b.total_cents) : legsTotal;
+  const tip = billable.reduce((n, r) => n + (Number(r.tip_cents) || 0), 0);
+  const issuedOn = todayIso();
+  const number = await nextInvoiceNumber(env, user.companyId, settings.prefix);
+  const leg1 = legs.leg1, leg2 = legs.leg2;
+  const lines = [
+    settings.business_name,
+    "Invoice " + number,
+    "Issued " + longDate(issuedOn),
+    "",
+    "Bill to: " + (leg1.client_name || b.contact_name || ""),
+    "",
+    "Round trip booking " + b.id + " (" + derived.label + ")",
+    "Leg 1 (outbound): " + longDate(leg1.pickup_date) + ", " + time12(leg1.pickup_time) + " ET",
+    "Pickup: " + leg1.pickup,
+    ...stopLines(parseStoredStops(leg1.stops_json)),
+    "Drop-off: " + leg1.dropoff,
+    "Leg 1 status: " + legLifecycleStatus(leg1).label,
+    "",
+    "Leg 2 (return): " + longDate(leg2.pickup_date) + ", " + (leg2.pickup_time ? time12(leg2.pickup_time) + " ET" : "on call"),
+    "Pickup: " + leg2.pickup,
+    ...stopLines(parseStoredStops(leg2.stops_json)),
+    "Drop-off: " + leg2.dropoff,
+    "Leg 2 status: " + legLifecycleStatus(leg2).label,
+    "",
+    "Round-trip fare: " + money(fare)
+  ];
+  if (tip) lines.push("Tip: " + money(tip));
+  for (const a of extra.addons || []) lines.push((a.label || "Extra") + ": " + money(Number(a.unitCents) || 0) * (Number(a.qty) || 1));
+  lines.push("Total: " + money(fare + tip + (extra.totalCents || 0)));
+  if (settings.gratuity_note) lines.push("", settings.gratuity_note);
+  if (settings.terms) lines.push(settings.terms);
+  const trip = {
+    bookingId: b.id, booking: true, tripType: "round-trip", bookingStatus: derived.label,
+    date: leg1.pickup_date, time: leg1.pickup_time, pickup: leg1.pickup, dropoff: leg1.dropoff,
+    passengers: leg1.passengers, fareCents: fare,
+    legs: [leg1, leg2].map((r) => ({ id: r.id, leg: Number(r.leg), date: r.pickup_date, time: r.pickup_time, pickup: r.pickup, dropoff: r.dropoff, stops: parseStoredStops(r.stops_json), status: legLifecycleStatus(r).label, fareCents: Number(r.fare_cents) || 0 })),
+    ...(tip ? { tipCents: tip } : {}),
+    ...(extra.addons && extra.addons.length ? { addons: extra.addons } : {})
+  };
+  const invoiceId = crypto.randomUUID();
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO invoices (id, company_id, ride_id, number, amount_cents, issued_on, snapshot_text, bill_name, bill_phone, bill_email, trip_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(invoiceId, user.companyId, leg1.id, number, fare + tip + (extra.totalCents || 0), issuedOn, lines.join("\n"), leg1.client_name || b.contact_name || "", client?.phone || b.contact_phone || "", client?.email || b.contact_email || "", JSON.stringify(trip), now),
+    env.DB.prepare("UPDATE bookings SET invoice_id = ?, payment = CASE WHEN payment = 'paid' THEN 'paid' ELSE 'invoiced' END, updated_at = ? WHERE company_id = ? AND id = ?").bind(invoiceId, now, user.companyId, id),
+    env.DB.prepare("UPDATE rides SET payment = 'invoiced', updated_at = ? WHERE company_id = ? AND booking_id = ? AND payment = 'unpaid'").bind(now, user.companyId, id)
+  ]);
+  return getInvoice(request, env, invoiceId);
+}
+__name(createBookingInvoice, "createBookingInvoice");
+
 async function handleApi(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -3529,6 +4051,20 @@ async function handleApi(request, env) {
     if (path === "/api/push/subscribe" && method === "POST") return pushSubscribe(request, env);
     if (path === "/api/push/unsubscribe" && method === "POST") return pushUnsubscribe(request, env);
     if (path === "/api/push/test" && method === "POST") return pushTest(request, env);
+    if (path === "/api/bookings" && method === "GET") return listBookings(request, env);
+    const bookingMatch = /^\/api\/bookings\/(BK-[0-9a-f]{16})$/.exec(path);
+    if (bookingMatch && method === "GET") return getBooking(request, env, bookingMatch[1]);
+    if (bookingMatch && method === "PATCH") return patchBooking(request, env, bookingMatch[1]);
+    const bookingLegMatch = /^\/api\/bookings\/(BK-[0-9a-f]{16})\/legs\/([12])$/.exec(path);
+    if (bookingLegMatch && method === "PATCH") return patchBookingLeg(request, env, bookingLegMatch[1], Number(bookingLegMatch[2]));
+    const bookingInvoiceMatch = /^\/api\/bookings\/(BK-[0-9a-f]{16})\/invoice$/.exec(path);
+    if (bookingInvoiceMatch && method === "POST") return createBookingInvoice(request, env, bookingInvoiceMatch[1]);
+    const bookingReadyMatch = /^\/api\/bookings\/(BK-[0-9a-f]{16})\/customer-ready$/.exec(path);
+    if (bookingReadyMatch && method === "POST") return markCustomerReady(request, env, bookingReadyMatch[1]);
+    const rideReadyMatch = /^\/api\/rides\/([0-9a-f-]{36})\/customer-ready$/.exec(path);
+    if (rideReadyMatch && method === "POST") return markCustomerReady(request, env, rideReadyMatch[1]);
+    const noShowMatch = /^\/api\/rides\/([0-9a-f-]{36})\/no-show$/.exec(path);
+    if (noShowMatch && method === "POST") return setLegOutcomeRoute(request, env, noShowMatch[1], "no_show");
     if (path === "/api/rides" && method === "GET") return listRides(request, env);
     if (path === "/api/rides" && method === "POST") return createRide(request, env);
     if (path === "/api/rides/delete-selected" && method === "POST") return deleteSelectedRides(request, env);
@@ -3545,6 +4081,12 @@ async function handleApi(request, env) {
     if (completeMatch && method === "POST") return postProgress(request, env, completeMatch[1], "Completed");
     const cancelMatch = /^\/api\/rides\/([0-9a-f-]{36})\/cancel$/.exec(path);
     if (cancelMatch && method === "POST") return setRideStatus(request, env, cancelMatch[1], "cancelled");
+    const legOutcomeMatch = /^\/api\/rides\/([0-9a-f-]{36})\/leg-outcome$/.exec(path);
+    if (legOutcomeMatch && method === "POST") {
+      const body = await readOptionalJson(request.clone());
+      const o = !isResponse(body) && body && typeof body.outcome === "string" ? body.outcome : "cancelled";
+      return setLegOutcomeRoute(request, env, legOutcomeMatch[1], o === "no_show" ? "no_show" : "cancelled");
+    }
     const invoiceMatch = /^\/api\/rides\/([0-9a-f-]{36})\/invoice$/.exec(path);
     if (invoiceMatch && method === "POST") return createInvoice(request, env, invoiceMatch[1]);
     if (path === "/api/paypal/credentials" && method === "GET") return getPayPalCredentials(request, env);
@@ -5162,8 +5704,28 @@ var RIDE_SELECT_BASE = `SELECT r.id, r.client_id, c.name AS client_name, c.phone
   FROM rides r JOIN clients c ON c.id = r.client_id AND c.company_id = r.company_id
   LEFT JOIN drivers drv ON drv.user_id = r.driver_user_id AND drv.company_id = r.company_id`;
 var RIDE_SELECT_LIFECYCLE = RIDE_SELECT_BASE.replace("r.group_id, r.leg,", "r.group_id, r.leg, r.tip_cents, r.driver_notes, r.stage_times_json,");
+// Two-leg round-trip bookings (migration 0033). Checked at run time so the Worker is safe before the migration.
+var bookingSchemaState = { ok: false, checkedAt: 0 };
+async function hasBookingSchema(env) {
+  if (bookingSchemaState.ok) return true;
+  const now = Date.now();
+  if (bookingSchemaState.checkedAt && now - bookingSchemaState.checkedAt < 30000) return false;
+  bookingSchemaState.checkedAt = now;
+  try {
+    await env.DB.prepare("SELECT booking_id, return_mode, customer_ready_at, leg_outcome, fare_split FROM rides LIMIT 1").first();
+    await env.DB.prepare("SELECT id FROM bookings LIMIT 1").first();
+    bookingSchemaState.ok = true;
+    return true;
+  } catch (error) {
+    if (!/booking_id|return_mode|customer_ready_at|leg_outcome|fare_split|bookings/.test(String(error && error.message) + " " + String(error && error.cause || ""))) throw error;
+    return false;
+  }
+}
+__name(hasBookingSchema, "hasBookingSchema");
 async function rideSelect(env) {
-  return (await hasRideLifecycleCols(env)) ? RIDE_SELECT_LIFECYCLE : RIDE_SELECT_BASE;
+  const base = (await hasRideLifecycleCols(env)) ? RIDE_SELECT_LIFECYCLE : RIDE_SELECT_BASE;
+  if (!(await hasBookingSchema(env))) return base;
+  return base.replace("r.group_id, r.leg,", "r.group_id, r.leg, r.booking_id, r.return_mode, r.customer_ready_at, r.leg_outcome, r.fare_split,");
 }
 __name(rideSelect, "rideSelect");
 // Owner Rides tabs (Dec 9, 2026). tab=upcoming | unpaid | all. Every tab also carries the requests waiting for approval
@@ -5174,7 +5736,10 @@ async function listRides(request, env) {
   if (isResponse(user)) return user;
   if (user.role === "driver") {
     const rows2 = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.driver_user_id = ? ORDER BY r.pickup_date DESC, r.pickup_time DESC LIMIT 200`).bind(user.companyId, user.userId).all();
-    return json({ ok: true, rides: (rows2.results || []).map((row) => rideJson(row, user.role)) });
+    // Leg 2 of a two-leg booking shows to its driver only near its pickup time or once the customer is ready.
+    const nowMs = Date.now();
+    const visible = (rows2.results || []).filter((row) => shouldSurfaceLegInDriverView(row, nowMs));
+    return json({ ok: true, rides: visible.map((row) => rideJson(row, user.role)) });
   }
   const params = new URL(request.url).searchParams;
   const tab = ridesTab(params.get("tab"));
@@ -5319,7 +5884,10 @@ async function deleteSelectedRides(request, env) {
 __name(deleteSelectedRides, "deleteSelectedRides");
 async function ownedRide(env, user, id) {
   if (user.role === "driver") {
-    return env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.id = ? AND r.driver_user_id = ?`).bind(user.companyId, id, user.userId).first();
+    const row = await env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.id = ? AND r.driver_user_id = ?`).bind(user.companyId, id, user.userId).first();
+    // A hidden return leg is "not found" for its driver until it surfaces (same rule as the driver ride list).
+    if (row && !shouldSurfaceLegInDriverView(row, Date.now())) return null;
+    return row;
   }
   return env.DB.prepare(`${await rideSelect(env)} WHERE r.company_id = ? AND r.id = ?`).bind(user.companyId, id).first();
 }
@@ -5346,7 +5914,7 @@ function rideFields(body) {
   const bags = readBags(body.bags);
   if (bags.error) return { error: bags.error };
   const tripType = TRIP_TYPES.includes(body.tripType) ? body.tripType : "";
-  const ret = readReturnWhen(tripType, date, body);
+  const ret = readReturnWhen(tripType, date, body, readOnCallFlag(body) === true);
   if (ret.error) return { error: ret.error };
   return { error: "", fields: { luggage: bags.value, source: readSource(body.source), client_id: clientId, pickup_date: date, pickup_time: time, pickup, dropoff, passengers, flight, fare_cents: fare, notes, stops_json: stopsToStored(stopsIn.stops), trip_type: tripType, return_date: ret.returnDate, return_time: ret.returnTime } };
 }
@@ -5387,7 +5955,10 @@ async function createRide(request, env) {
       driverId = pick.driverId;
     }
   }
-  const split = shouldSplitRoundTrip(f.trip_type, f.pickup_date, f.return_date, f.return_time);
+  const ownerOnCall = readOnCallFlag(body);
+  const ownerMirror = readMirrorStopsFlag(body);
+  const twoLeg = await hasBookingSchema(env) && wantsTwoLegBooking(f.trip_type, f.return_date, f.return_time, ownerOnCall);
+  const split = twoLeg || shouldSplitRoundTrip(f.trip_type, f.pickup_date, f.return_date, f.return_time);
   const sameDayReturn = !!(f.trip_type === "round-trip" && f.return_date && f.return_time && !split);
   const cols = "id, company_id, client_id, driver_user_id, pickup_date, pickup_time, pickup, dropoff, passengers, flight, fare_cents, notes, status, payment, created_at, updated_at, source, trip_type, stops_json, return_date, return_time, group_id, leg, luggage";
   const sourceText = f.source || "owner";
@@ -5395,10 +5966,35 @@ async function createRide(request, env) {
     const fares = splitRoundTripFareCents(f.fare_cents);
     const returnId = crypto.randomUUID();
     const groupId = roundTripGroupId(id);
-    await env.DB.batch([
+    const l2 = buildLeg2Defaults(
+      { date: f.pickup_date, pickup: f.pickup, dropoff: f.dropoff, stops: parseStoredStops(f.stops_json) },
+      { date: f.return_date || f.pickup_date, time: f.return_time, onCall: ownerOnCall === true, mirrorStops: ownerMirror,
+        ...(body.returnPickup ? { pickup: str(body.returnPickup, 200) } : {}),
+        ...(body.returnDropoff ? { dropoff: str(body.returnDropoff, 200) } : {}),
+        ...(Array.isArray(body.returnStops) ? { stops: readStops(body.returnStops).stops || [] } : {}) }
+    );
+    // Leg 2 driver: defaults to leg 1's driver; a fleet can pick a different driver for the return.
+    let leg2Driver = driverId;
+    if (twoLeg && user.accountKind === "fleet" && body.returnDriverUserId !== void 0) {
+      const chosen = await scheduleDriverFor(env, user, body.returnDriverUserId === null || body.returnDriverUserId === "" ? null : str(body.returnDriverUserId, 36), { gate: true });
+      if (chosen.error) return chosen.error;
+      leg2Driver = chosen.driverId;
+    }
+    const stmts = [
       env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 1, ?)`).bind(id, user.companyId, f.client_id, driverId, f.pickup_date, f.pickup_time, f.pickup, f.dropoff, f.passengers, f.flight, fares.outboundCents, f.notes, now, now, sourceText, f.trip_type, f.stops_json, groupId, f.luggage),
-      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 2, ?)`).bind(returnId, user.companyId, f.client_id, driverId, f.return_date, f.return_time, f.dropoff, f.pickup, f.passengers, f.flight, fares.returnCents, f.notes, now, now, sourceText, f.trip_type, stopsToStored([]), groupId, f.luggage)
-    ]);
+      env.DB.prepare(`INSERT INTO rides (${cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', 'unpaid', ?, ?, ?, ?, ?, '', '', ?, 2, ?)`).bind(returnId, user.companyId, f.client_id, twoLeg ? leg2Driver : driverId, twoLeg ? l2.date : f.return_date, twoLeg ? l2.time : f.return_time, twoLeg ? l2.pickup : f.dropoff, twoLeg ? l2.dropoff : f.pickup, f.passengers, f.flight, fares.returnCents, f.notes, now, now, sourceText, f.trip_type, stopsToStored(twoLeg ? l2.stops : []), groupId, f.luggage)
+    ];
+    if (twoLeg) {
+      const c = await env.DB.prepare("SELECT name, phone, email FROM clients WHERE company_id = ? AND id = ?").bind(user.companyId, f.client_id).first();
+      stmts.push(...bookingContainerStatements(env, {
+        bookingId: bookingIdFor(id), companyId: user.companyId, clientId: f.client_id, groupId, leg1Id: id, leg2Id: returnId, now,
+        contactName: c ? c.name : "", contactPhone: c ? c.phone : "", contactEmail: c ? c.email : "",
+        quoteCents: null, totalCents: f.fare_cents, status: "scheduled",
+        returnMode: l2.returnMode, mirrorStops: ownerMirror, notes: f.notes, source: sourceText,
+        leg1Split: fares.outboundCents, leg2Split: fares.returnCents
+      }));
+    }
+    await env.DB.batch(stmts);
     if (wantsExtras) {
       // The tip goes on the first leg only so it is billed once. Driver notes go on both legs.
       await env.DB.batch([
@@ -5947,6 +6543,7 @@ async function setRideStatus(request, env, id, status) {
   if (existing.status === "completed") return fail(409, "A completed ride stays on the books. Change the payment status if you need to.");
   const now = Date.now();
   await env.DB.prepare("UPDATE rides SET status = ?, updated_at = ? WHERE company_id = ? AND id = ?").bind(status, now, user.companyId, id).run();
+  await afterLegChange(env, user.companyId, existing);
   if (status === "cancelled" && existing.status !== "cancelled") await snapshotRide(env, user, id, "cancelled");
   if (status === "cancelled" && existing.status !== "cancelled") await CB_EXTRAS.cbLedger(env, id, user.companyId, "void");
   if (status === "cancelled" && existing.status !== "cancelled" && existing.driver_user_id) queueRideAlert(request, env, user, id, existing.driver_user_id, "cancelled");
@@ -6062,6 +6659,7 @@ async function applyProgress(env, user, existing, step, from, undo) {
       console.log(JSON.stringify({ level: "warn", msg: "trial check", name: error instanceof Error ? error.name : "Error" }));
     }
   }
+  await afterLegChange(env, companyId, existing);
   const fresh = !undo && step === "Arrived" ? await ownedRide(env, user, existing.id) : row;
   return json({ ok: true, ride: fresh ? rideJson(fresh, user.role) : null });
 }
@@ -7715,6 +8313,10 @@ import { readAnalyticsId, storedAnalyticsId, allowAnalyticsCsp, withAnalyticsHtm
 import { validateRateSheet, sheetForEditor, publicSheetInfo, computeQuote, needsDistance, formatCents, TRIP_TYPES, TRIP_LABELS } from "./quote-engine.js";
 import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
+import {
+  BOOKING_ID_RE, bookingIdFor, readOnCallFlag, readMirrorStopsFlag, wantsTwoLegBooking, buildLeg2Defaults,
+  legLifecycleStatus, deriveBookingStatus, shouldSurfaceLegInDriverView, readMoneyCents
+} from "./round-trip-bookings.js";
 import { billingAccess, billingBanner, lockedView, lockedMessage } from "./access.js";
 import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, SMS_FREE_ACCOUNT_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
 import { assistedActive, assistedChatOrigin, assistedEnableProblem, assistedJson, assistedLinePaidThrough, assistedPaid, assistedPriceId, grantOf, parseAssistedConfig, sanitizeAssistedConfig, ASSISTED_BOOKING_GRANTS, ASSISTED_UNAVAILABLE_NOTE } from "./assisted-booking.js";

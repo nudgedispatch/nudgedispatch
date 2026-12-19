@@ -49,7 +49,7 @@ async function completeRide(worker, session, rideId) {
   }
 }
 
-test("round-trip booking: same-day stays one ride, different-date splits, invoices per ride, trial counts 1", { timeout: 180000 }, async () => {
+test("round-trip booking: same-day and different-date both become two legs (0033), invoices per ride, trial counts 1", { timeout: 180000 }, async () => {
   const persistTo = await mkdtemp(join(tmpdir(), "nudge-rt-legs-"));
   let worker;
   try {
@@ -92,12 +92,18 @@ test("round-trip booking: same-day stays one ride, different-date splits, invoic
     const rides = await call(worker, "/api/rides", { session });
     const same = (rides.data.rides || []).filter((r) => r.clientPhone === "404-555-0201");
     const split = (rides.data.rides || []).filter((r) => r.clientPhone === "404-555-0202");
-    assert.equal(same.length, 1, "same-day stays one requested ride");
-    assert.equal(same[0].isSplitLeg, false);
-    assert.equal(same[0].returnDate, outDate);
-    assert.equal(same[0].returnTime, "17:00");
+    // Dec 19, 2026 (migration 0033): a same-day round trip is now a two-leg booking too.
+    assert.equal(same.length, 2, "same-day round trip creates two requested legs");
+    same.sort((a, b) => a.leg - b.leg);
+    assert.equal(same[0].isSplitLeg, true);
+    assert.equal(same[1].leg, 2);
+    assert.equal(same[0].bookingId, same[1].bookingId);
+    assert.ok(same[0].bookingId.startsWith("BK-"));
+    assert.equal(same[0].groupId, same[1].groupId);
+    assert.equal(same[1].date, outDate);
+    assert.equal(same[1].time, "17:00");
     assert.equal(same[0].tripType, "round-trip");
-    assert.equal(same[0].quote.totalCents, 29000);
+    assert.equal(same[0].quote.totalCents + same[1].quote.totalCents, 29000);
 
     assert.equal(split.length, 2, "different-date creates two requested rides");
     split.sort((a, b) => a.leg - b.leg);
@@ -118,17 +124,20 @@ test("round-trip booking: same-day stays one ride, different-date splits, invoic
     assert.equal(split[1].status, "requested");
 
     const approvedOut = await call(worker, `/api/rides/${split[0].id}/approve`, { method: "POST", session, body: { fare: (split[0].quote.totalCents / 100).toFixed(2) } });
-    const approvedBack = await call(worker, `/api/rides/${split[1].id}/approve`, { method: "POST", session, body: { fare: (split[1].quote.totalCents / 100).toFixed(2) } });
+    // Dec 19, 2026 (0033): approving one leg of a two-leg booking request approves both legs with the round-trip total.
     assert.equal(approvedOut.status, 200, JSON.stringify(approvedOut.data));
+    const approvedBack = await call(worker, `/api/rides/${split[1].id}`, { session });
     assert.equal(approvedBack.status, 200, JSON.stringify(approvedBack.data));
+    assert.equal(approvedBack.data.ride.status, "scheduled");
     const fareSum = approvedOut.data.ride.fareCents + approvedBack.data.ride.fareCents;
     assert.equal(fareSum, 29000);
 
-    const sameApproved = await call(worker, `/api/rides/${same[0].id}/approve`, { method: "POST", session, body: { fare: "290" } });
+    // The approve form is per leg (it suggests that leg's estimate share), so the typed price is leg 1's fare.
+    const sameApproved = await call(worker, `/api/rides/${same[0].id}/approve`, { method: "POST", session, body: { fare: (same[0].quote.totalCents / 100).toFixed(2) } });
     assert.equal(sameApproved.status, 200, JSON.stringify(sameApproved.data));
-    assert.equal(sameApproved.data.returnRide, undefined);
-    assert.equal(sameApproved.data.ride.fareCents, 29000);
-    assert.equal(sameApproved.data.ride.returnDate, outDate);
+    assert.ok(sameApproved.data.returnRide, "approving a two-leg booking request approves both legs");
+    assert.equal(sameApproved.data.ride.fareCents + sameApproved.data.returnRide.fareCents, 29000);
+    assert.equal(sameApproved.data.bookingId, same[0].bookingId);
 
     await completeRide(worker, session, split[0].id);
     await completeRide(worker, session, split[1].id);
