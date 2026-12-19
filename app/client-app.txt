@@ -1904,7 +1904,9 @@ async function renderNewRide(gen) {
         ...(document.querySelector("#tip").value.trim() ? { tip: document.querySelector("#tip").value.trim() } : {}),
         ...(document.querySelector("#driver-notes").value.trim() ? { driverNotes: document.querySelector("#driver-notes").value } : {}),
         ...(tripType ? { tripType } : {}),
-        ...(tripType === "round-trip" ? { returnDate: document.querySelector("#returnDate").value, returnTime: document.querySelector("#returnTime").value } : {}),
+        ...(tripType === "round-trip" ? { returnDate: document.querySelector("#returnDate").value, returnTime: document.querySelector("#returnOnCall") && document.querySelector("#returnOnCall").checked ? "" : document.querySelector("#returnTime").value } : {}),
+        ...(tripType === "round-trip" && document.querySelector("#returnOnCall") ? { returnOnCall: document.querySelector("#returnOnCall").checked, returnMirrorStops: document.querySelector("#returnMirror").checked } : {}),
+        ...(tripType === "round-trip" && document.querySelector("#return-driver") && document.querySelector("#return-driver").value !== "__same" ? { returnDriverUserId: document.querySelector("#return-driver").value || null } : {}),
         ...(stops.length ? { stops } : {}),
       },
     });
@@ -5329,3 +5331,198 @@ tabs.onclick = (event) => {
 };
 window.addEventListener("hashchange", () => { route(); });
 boot();
+
+;
+// ---- Two-leg round-trip bookings UI (Dec 19, 2026) ----
+// Owner: booking container panel on each leg's ride screen (status incl. "In progress — return pending",
+// Leg 1 / Leg 2 cards, customer ready, per-leg driver / outcome / fare split, booking total + invoice).
+// Owner New ride: return on call + mirror stops + separate return driver.
+// Driver: on-call return label and "Customer is ready" button on a surfaced leg 2.
+(function () {
+  // Styles live in /app.css (.rtb-* rules): the app CSP is style-src 'self', so no injected <style>.
+  const dollars = (c) => c == null ? "" : (Number(c) / 100).toFixed(2);
+  const isOwner = () => !(state.me && state.me.role === "driver");
+  const whenText = (leg) => leg.date + " · " + (leg.time ? time12(leg.time) : (leg.returnMode === "on_call" ? "On call" : "Time TBD"));
+
+  function legHtml(booking, leg, roster) {
+    const n = Number(leg.leg);
+    const closed = ["cancelled", "no_show", "completed", "declined"].includes(leg.legStatus) || leg.status === "cancelled" || leg.status === "completed";
+    const driverSel = roster.length ? '<label>Driver<select data-rtb-driver="' + n + '"><option value="">Unassigned</option>' + roster.map((m) => '<option value="' + esc(m.id) + '"' + (m.id === leg.driverUserId ? " selected" : "") + ">" + esc(m.name || driverOptionLabel(m)) + "</option>").join("") + "</select></label>" : "";
+    const ready = n === 2 && !leg.customerReadyAt && leg.status === "scheduled" && leg.approval !== "requested";
+    return '<div class="rtb-leg" data-rtb-leg="' + n + '">' +
+      '<div class="row"><span class="title">Leg ' + n + (n === 1 ? " · outbound" : " · return") + '</span><span class="rtb-badge">' + esc(leg.legStatusLabel || leg.status) + "</span></div>" +
+      '<div class="sub">' + esc(whenText(leg)) + (n === 2 && leg.returnMode === "on_call" ? " · return on call" : "") + (leg.customerReadyAt ? " · customer ready" : "") + "</div>" +
+      '<div class="sub">' + esc(leg.pickup) + " → " + esc(leg.dropoff) + "</div>" +
+      ((leg.stops || []).length ? '<div class="sub">Stops: ' + esc(leg.stops.join(" · ")) + "</div>" : "") +
+      '<div class="sub">Driver: ' + esc(leg.driverName || "Unassigned") + " · Fare share: " + esc(dollars(leg.fareSplitCents != null ? leg.fareSplitCents : leg.fareCents) || "0.00") + " · " + esc(label(leg.payment || "unpaid")) + "</div>" +
+      '<div class="rtb-actions">' +
+        '<a class="btn ghost small" href="#/rides/' + esc(leg.id) + '">Open leg ' + n + "</a>" +
+        (ready ? '<button class="btn small" type="button" data-rtb-ready="' + n + '">Customer ready</button>' : "") +
+        (!closed ? '<button class="btn ghost small" type="button" data-rtb-outcome="' + n + '" data-outcome="cancelled">Cancel leg ' + n + "</button>" +
+          '<button class="btn danger small" type="button" data-rtb-outcome="' + n + '" data-outcome="no_show">No-show leg ' + n + "</button>" : "") +
+        '<button class="btn ghost small" type="button" data-rtb-edit="' + n + '">Edit leg ' + n + "</button>" +
+      "</div>" +
+      '<div class="rtb-edit hidden" data-rtb-form="' + n + '">' +
+        '<label>Date<input type="date" data-f="date" value="' + esc(leg.date) + '"></label>' +
+        '<label>Pickup time<input type="time" data-f="time" value="' + esc(leg.time || "") + '"></label>' +
+        (n === 2 ? '<label><input type="checkbox" data-f="onCall"' + (leg.returnMode === "on_call" ? " checked" : "") + "> Return on call</label>" : "") +
+        '<label>Pickup<input data-f="pickup" value="' + esc(leg.pickup) + '"></label>' +
+        '<label>Stops (one per line)<textarea data-f="stops">' + esc((leg.stops || []).join("\n")) + "</textarea></label>" +
+        '<label>Drop-off<input data-f="dropoff" value="' + esc(leg.dropoff) + '"></label>' +
+        driverSel +
+        '<label>Fare split (USD)<input inputmode="decimal" data-f="fareSplit" value="' + esc(dollars(leg.fareSplitCents != null ? leg.fareSplitCents : leg.fareCents)) + '"></label>' +
+        '<button class="btn small" type="button" data-rtb-save="' + n + '">Save leg ' + n + "</button>" +
+      "</div></div>";
+  }
+
+  async function panelHtml(booking) {
+    let roster = [];
+    if (state.me && state.me.accountKind === "fleet") {
+      const d = await api("/api/drivers").catch(() => null);
+      roster = (d && d.data && d.data.drivers) || [];
+    }
+    const l1 = booking.legs.find((l) => Number(l.leg) === 1);
+    const l2 = booking.legs.find((l) => Number(l.leg) === 2);
+    const pending = booking.status === "in_progress_return_pending";
+    return '<section class="rtb-panel" id="rtb-panel" data-booking="' + esc(booking.id) + '">' +
+      '<div class="row"><span class="title">Round-trip booking</span><span class="rtb-badge' + (pending ? " pending-return" : "") + '" id="rtb-status">' + esc(booking.statusLabel) + "</span></div>" +
+      '<div class="sub">Return: ' + esc(booking.returnMode === "on_call" ? "on call" : "scheduled") + " · Return stops: " + esc(booking.mirrorStops ? "mirror outbound (reversed)" : "not mirrored") + "</div>" +
+      '<div class="sub">Booking total: ' + esc(money(booking.totalCents)) + (booking.quoteCents != null ? " · Quote: " + esc(money(booking.quoteCents)) : "") + " · " + esc(label(booking.payment || "unpaid")) + "</div>" +
+      (l1 ? legHtml(booking, l1, roster) : "") + (l2 ? legHtml(booking, l2, roster) : "") +
+      '<div class="rtb-actions"><label>Booking total (USD)<input id="rtb-total" inputmode="decimal" value="' + esc(dollars(booking.totalCents)) + '"></label><button class="btn ghost small" type="button" id="rtb-save-total">Save total</button>' +
+      (booking.invoiceId ? '<a class="btn ghost small" href="#/invoices/' + esc(booking.invoiceId) + '">Booking invoice</a>' : '<button class="btn small" type="button" id="rtb-invoice">Booking invoice</button>') + "</div>" +
+      '<p class="err" id="rtb-err" role="status"></p></section>';
+  }
+
+  function wirePanel(panel, bookingId) {
+    const err = (m) => { const e = panel.querySelector("#rtb-err"); if (e) e.textContent = m || ""; };
+    const refresh = () => route();
+    panel.addEventListener("click", async (event) => {
+      const t = event.target;
+      const edit = t.closest("[data-rtb-edit]");
+      if (edit) { panel.querySelector('[data-rtb-form="' + edit.dataset.rtbEdit + '"]').classList.toggle("hidden"); return; }
+      const ready = t.closest("[data-rtb-ready]");
+      if (ready) { const r = await api("/api/bookings/" + bookingId + "/customer-ready", { method: "POST", body: {} }); if (!r.data.ok) return err(r.data.error); return refresh(); }
+      const out = t.closest("[data-rtb-outcome]");
+      if (out) {
+        const n = Number(out.dataset.rtbOutcome);
+        if (!confirm((out.dataset.outcome === "no_show" ? "Mark leg " : "Cancel leg ") + n + (out.dataset.outcome === "no_show" ? " as a no-show" : "") + "? The other leg is not changed.")) return;
+        const r = await api("/api/bookings/" + bookingId + "/legs/" + n, { method: "PATCH", body: { outcome: out.dataset.outcome } });
+        if (!r.data.ok) return err(r.data.error);
+        return refresh();
+      }
+      const save = t.closest("[data-rtb-save]");
+      if (save) {
+        const n = Number(save.dataset.rtbSave);
+        const f = panel.querySelector('[data-rtb-form="' + n + '"]');
+        const v = (k) => { const el = f.querySelector('[data-f="' + k + '"]'); return el ? el.value : undefined; };
+        const body = { date: v("date"), pickup: v("pickup"), dropoff: v("dropoff"), stops: String(v("stops") || "").split("\n").map((x) => x.trim()).filter(Boolean), fareSplit: v("fareSplit") };
+        const onCallEl = f.querySelector('[data-f="onCall"]');
+        if (n === 2 && onCallEl && onCallEl.checked && !v("time")) body.returnMode = "on_call";
+        else body.time = v("time");
+        const drv = f.querySelector("[data-rtb-driver]");
+        if (drv) body.driverUserId = drv.value || null;
+        const r = await api("/api/bookings/" + bookingId + "/legs/" + n, { method: "PATCH", body });
+        if (!r.data.ok) return err(r.data.error);
+        return refresh();
+      }
+      if (t.closest("#rtb-save-total")) {
+        const r = await api("/api/bookings/" + bookingId, { method: "PATCH", body: { total: panel.querySelector("#rtb-total").value } });
+        if (!r.data.ok) return err(r.data.error);
+        return refresh();
+      }
+      if (t.closest("#rtb-invoice")) {
+        const r = await api("/api/bookings/" + bookingId + "/invoice", { method: "POST", body: {} });
+        if (!r.data.ok) return err(r.data.error);
+        if (r.data.invoice && r.data.invoice.id) location.hash = "#/invoices/" + r.data.invoice.id;
+        return;
+      }
+    });
+  }
+
+  async function enhanceRideScreen() {
+    const m = /^#\/rides\/([0-9a-f-]{36})$/.exec(location.hash || "");
+    if (!m || !state.me) return;
+    const box = document.querySelector("#box");
+    if (!box || box.querySelector("#rtb-panel") || box.dataset.rtbBusy === m[1]) return;
+    box.dataset.rtbBusy = m[1];
+    try {
+      const one = await api("/api/rides/" + m[1]);
+      const ride = one.data && one.data.ride;
+      if (!ride || location.hash !== "#/rides/" + m[1]) return;
+      if (!isOwner()) {
+        if (ride.bookingId && Number(ride.leg) === 2 && !box.querySelector("#rtb-driver")) {
+          const div = document.createElement("div");
+          div.id = "rtb-driver";
+          div.className = "card";
+          div.innerHTML = '<div class="title">Return leg (leg 2 of 2)</div>' + (ride.returnMode === "on_call" && !ride.time ? '<div class="sub">On call: the customer lets us know when they are ready.</div>' : "") +
+            (ride.customerReadyAt ? '<div class="sub">Customer is ready for the return.</div>' : '<button class="btn small" type="button" id="rtb-driver-ready">Customer is ready</button>');
+          box.appendChild(div);
+          const b = div.querySelector("#rtb-driver-ready");
+          if (b) b.onclick = async () => { b.disabled = true; const r = await api("/api/rides/" + ride.id + "/customer-ready", { method: "POST", body: {} }); if (!r.data.ok) { b.disabled = false; alert(r.data.error || "Could not save."); return; } route(); };
+        }
+        return;
+      }
+      if (!ride.bookingId) return;
+      const bk = await api("/api/bookings/" + encodeURIComponent(ride.bookingId));
+      if (!bk.data.ok || location.hash !== "#/rides/" + m[1] || box.querySelector("#rtb-panel")) return;
+      const wrap = document.createElement("div");
+      wrap.innerHTML = await panelHtml(bk.data.booking);
+      const panel = wrap.firstElementChild;
+      box.appendChild(panel);
+      wirePanel(panel, bk.data.booking.id);
+    } finally {
+      if (box.dataset.rtbBusy === m[1]) delete box.dataset.rtbBusy;
+    }
+  }
+
+  function enhanceNewRide() {
+    const wrap = document.querySelector("#returnTimeWrap");
+    const form = document.querySelector("#f");
+    if (!wrap || !form || document.querySelector("#rtb-new") || !document.querySelector("#tripType")) return;
+    const div = document.createElement("div");
+    div.id = "rtb-new";
+    div.className = "full hidden";
+    const fleet = !!(state.me && state.me.accountKind === "fleet");
+    const driverSel = document.querySelector("#new-driver");
+    div.innerHTML = '<label><input type="checkbox" id="returnOnCall"> Return on call (no set return time)</label>' +
+      '<label><input type="checkbox" id="returnMirror" checked> Return stops mirror outbound stops (reversed)</label>' +
+      (fleet && driverSel ? '<label class="full">Return driver<select id="return-driver"><option value="__same">Same as outbound</option>' + [...driverSel.options].filter((o) => o.value && o.value !== "__auto").map((o) => '<option value="' + esc(o.value) + '">' + esc(o.textContent) + "</option>").join("") + "</select></label>" : "");
+    wrap.insertAdjacentElement("afterend", div);
+    const sync = () => {
+      const round = document.querySelector("#tripType").value === "round-trip";
+      div.classList.toggle("hidden", !round);
+      const rt = document.querySelector("#returnTime");
+      const oc = div.querySelector("#returnOnCall");
+      if (rt) { if (round && oc.checked) { rt.value = ""; rt.disabled = true; } else rt.disabled = false; }
+    };
+    document.querySelector("#tripType").addEventListener("change", sync);
+    div.querySelector("#returnOnCall").addEventListener("change", sync);
+    sync();
+  }
+
+  async function enhanceCards() {
+    if (!isOwner() || !/^#\/rides\/?$/.test(location.hash || "#/rides")) return;
+    const cards = [...document.querySelectorAll("[data-id]")].filter((c) => !c.dataset.rtbChecked);
+    if (!cards.length) return;
+    cards.forEach((c) => { c.dataset.rtbChecked = "1"; });
+    const list = await api("/api/bookings").catch(() => null);
+    if (!list || !list.data || !list.data.ok) return;
+    const byLeg = new Map();
+    for (const b of list.data.bookings || []) for (const l of b.legs || []) byLeg.set(l.id, b);
+    for (const c of cards) {
+      const b = byLeg.get(c.dataset.id);
+      if (!b || c.querySelector(".rtb-card-badge")) continue;
+      const d = document.createElement("div");
+      d.className = "sub rtb-card-badge";
+      d.innerHTML = '<span class="rtb-badge' + (b.status === "in_progress_return_pending" ? " pending-return" : "") + '">Booking: ' + esc(b.statusLabel) + "</span>";
+      c.appendChild(d);
+    }
+  }
+
+  let timer = null;
+  const run = () => { clearTimeout(timer); timer = setTimeout(() => { enhanceNewRide(); enhanceRideScreen().catch(() => {}); enhanceCards().catch(() => {}); }, 30); };
+  new MutationObserver(run).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("hashchange", run);
+  run();
+})();

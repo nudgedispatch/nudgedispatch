@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Iron Gate parity batch B (Dec 9, 2026): owner phone journeys at 360px and 412px on a local Worker with a throwaway D1.
-// New ride with a tip and driver notes, a same-day round trip through its return stages, nearest drivers on the
+// New ride with a tip and driver notes, a same-day round trip as a two-leg booking (leg 1 through its steps), nearest drivers on the
 // assign card, the edit screen, and an invoice that carries the tip. Fails on any sideways scroll.
 // Usage: node scripts/e2e/parity-b-journeys.mjs [outDir]   (env: CHROME_PATH)
 import assert from "node:assert/strict";
@@ -119,24 +119,29 @@ try {
     await page.waitForSelector("#ride-tip");
     assert.match(await page.textContent("#ride-tip"), /\$15\.00/);
 
-    // ---- Same-day round trip: tap through the return stages ----
+    // ---- Same-day round trip: since migration 0033 it is a two-leg booking; leg 1 runs the one-way steps ----
+    // (was: one ride tapped through the return stages; the API side was updated the same way in test/parity-b-api.test.js)
     const round = await mkRide({ tripType: "round-trip", returnDate: etDay(1), returnTime: "18:00", date: etDay(1), time: width === 360 ? "05:00" : "05:30", fare: "200", driverUserId: dee.id });
+    assert.equal(round.leg, 1, "same-day round trip creates leg 1 of a two-leg booking");
+    assert.ok(round.bookingId && round.bookingId.startsWith("BK-"));
     await go(`/rides/${round.id}`, "#step");
     const labels = [];
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 3; i++) {
       labels.push((await page.textContent("#step")).trim());
       await page.click("#step");
       const before = labels[labels.length - 1];
       await page.waitForFunction((b) => { const s = document.querySelector("#step"); return !s || s.textContent.trim() !== b; }, before, { timeout: 10000 });
     }
-    assert.deepEqual(labels, ["On my way", "Arrived", "Picked up", "Dropped off", "Return on my way", "Return arrived", "Return picked up"]);
+    assert.deepEqual(labels, ["On my way", "Arrived", "Picked up"]);
     assert.match(await page.textContent("#step"), /complete ride/);
-    const times = await page.textContent(".times");
-    for (const row of ["Return on my way", "Return arrived", "Return picked up"]) assert.match(times, new RegExp(row));
-    assert.match(await page.textContent("#maps"), /Navigate to return drop-off/);
+    assert.doesNotMatch(await page.textContent("#step"), /Return/);
     await noSideScroll("round-trip-stages"); await shot("5-return-stages");
     await page.click("#step");
     await page.waitForSelector("#invoice");
+    await page.waitForSelector("#rtb-panel");
+    assert.match(await page.textContent("#rtb-status"), /In progress — return pending/);
+    assert.equal(await page.locator("#rtb-panel [data-rtb-leg]").count(), 2, "booking panel lists both legs");
+    await noSideScroll("booking-panel");
     await page.click("#invoice");
     await page.waitForSelector(".sheet");
     await noSideScroll("invoice"); await shot("6-invoice");
