@@ -797,3 +797,7 @@ body.bookpage .back-to-app {
 body.bookpage .back-to-app svg { display: block; flex: 0 0 auto; }
 body.bookpage .back-to-app:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 359px) { body.bookpage .back-to-app span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
+
+/* Two-leg round-trip bookings (Dec 19, 2026): public booking options and owner booking panel. */
+#rtOptions{margin:4px 0 10px}#rtOptions .rt-check{display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:6px 0;min-height:44px}#rtOptions .rt-check input{width:20px;height:20px;margin-top:2px;flex:none}
+.rtb-panel{border:1px solid var(--line,#ccc);border-radius:12px;padding:12px;margin:12px 0}.rtb-leg{border-top:1px solid var(--line,#ddd);padding:8px 0}.rtb-badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#eef;font-weight:600}.rtb-badge.pending-return{background:#fff3cd}.rtb-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.rtb-actions .btn{min-height:40px}.rtb-edit:not(.hidden){display:grid;gap:6px;margin-top:6px}.rtb-edit label{display:grid;gap:2px;font-size:.9em}.rtb-card-badge{margin-top:4px}

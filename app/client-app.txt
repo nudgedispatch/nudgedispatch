@@ -5339,10 +5339,7 @@ boot();
 // Owner New ride: return on call + mirror stops + separate return driver.
 // Driver: on-call return label and "Customer is ready" button on a surfaced leg 2.
 (function () {
-  const RTB_CSS = ".rtb-panel{border:1px solid var(--line,#ccc);border-radius:12px;padding:12px;margin:12px 0}.rtb-leg{border-top:1px solid var(--line,#ddd);padding:8px 0}.rtb-badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#eef;font-weight:600}.rtb-badge.pending-return{background:#fff3cd}.rtb-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.rtb-actions .btn{min-height:40px}.rtb-edit{display:grid;gap:6px;margin-top:6px}.rtb-edit label{display:grid;gap:2px;font-size:.9em}.rtb-card-badge{margin-top:4px}";
-  const style = document.createElement("style");
-  style.textContent = RTB_CSS;
-  document.head.appendChild(style);
+  // Styles live in /app.css (.rtb-* rules): the app CSP is style-src 'self', so no injected <style>.
   const dollars = (c) => c == null ? "" : (Number(c) / 100).toFixed(2);
   const isOwner = () => !(state.me && state.me.role === "driver");
   const whenText = (leg) => leg.date + " · " + (leg.time ? time12(leg.time) : (leg.returnMode === "on_call" ? "On call" : "Time TBD"));

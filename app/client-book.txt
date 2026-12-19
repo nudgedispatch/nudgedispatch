@@ -1055,9 +1055,7 @@
   box.setAttribute("data-field", "return-options");
   box.innerHTML = '<label class="rt-check"><input type="checkbox" name="returnOnCall" id="returnOnCall"> <span>Return on call: no set return time, pick me up when I\'m ready</span></label>' +
     '<label class="rt-check"><input type="checkbox" name="returnMirrorStops" id="returnMirrorStops" checked> <span>Return stops mirror my outbound stops (in reverse order)</span></label>';
-  const style = document.createElement("style");
-  style.textContent = "#rtOptions{margin:4px 0 10px}#rtOptions .rt-check{display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:6px 0;min-height:44px}#rtOptions .rt-check input{width:20px;height:20px;margin-top:2px;flex:none}#rtOptions.hidden{display:none}";
-  document.head.appendChild(style);
+  // Styles live in /app.css (#rtOptions rules): the booking page CSP is style-src 'self', so no injected <style>.
   anchor.insertAdjacentElement("afterend", box);
   const onCall = box.querySelector("#returnOnCall");
   const mirror = box.querySelector("#returnMirrorStops");
@@ -1077,7 +1075,7 @@
     }
     const stopsBox = document.querySelector("#stopsList");
     const hasStops = stopsBox ? [...stopsBox.querySelectorAll(".stop-input")].some((i) => i.value.trim()) : false;
-    mirror.closest("label").style.display = hasStops ? "" : "none";
+    mirror.closest("label").classList.toggle("hidden", !hasStops);
   }
   form.tripType.addEventListener("change", sync);
   onCall.addEventListener("change", sync);
