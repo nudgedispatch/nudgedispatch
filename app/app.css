@@ -14,11 +14,11 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
 /* Sideways sway guard (Dec 10, 2026): on phones, anything wider than the screen makes the mobile layout viewport grow,
    so the whole page zooms out a little and can be dragged sideways. overflow-x: hidden on body alone does not stop
    that (tested); clip on both html and body does. clip (not hidden) keeps position: sticky working (More tab bar). */
-html { overflow-x: clip; overscroll-behavior-x: none; }
+html { overflow-x: clip; overscroll-behavior-x: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { min-height: 100vh; min-height: 100dvh; overflow-x: clip; overscroll-behavior-x: none; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 img, svg, video, iframe { max-width: 100%; }
 /* Long unbroken text (links, emails, tokens) wraps instead of widening the page; flex/grid children may shrink. */
@@ -33,20 +33,20 @@ a { color: var(--teal-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px; background: rgba(11, 11, 11, .96); border-bottom: 1px solid var(--line); }
 .logo { width: 34px; height: 34px; border-radius: 8px; flex: 0 0 auto; }
-.brand { flex: 1; min-width: 0; color: var(--teal); font-weight: 700; font-size: 19px; letter-spacing: .5px; }
+.brand { flex: 1; min-width: 0; color: var(--teal); font-weight: 700; font-size: 17px; letter-spacing: .5px; }
 .wordmark { display: block; height: 24px; width: auto; max-width: 100%; margin: 1px 0 3px; object-fit: contain; object-position: left center; }
 .tag { display: block; margin: 0; color: var(--muted); font-weight: 400; font-size: 12px; letter-spacing: 0; white-space: nowrap; }
 #view { width: min(720px, 100%); margin: 0 auto; padding: 14px 14px 20px; }
 .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; background: #0f0f0f; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
-.tabs button { flex: 1; min-height: 60px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 15px; font-weight: 600; }
+.tabs button { flex: 1; min-width: 0; min-height: 60px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 14px; font-weight: 600; padding: 6px 2px; white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 .tabs button.on { color: var(--teal); }
 .tabs button.gold { color: var(--teal-2); }
 .tabs button.gold.on { color: var(--teal); }
 .hidden { display: none !important; }
-h1 { font-size: 22px; line-height: 1.2; margin: 4px 0 12px; color: var(--teal-2); }
+h1 { font-size: 20px; line-height: 1.2; margin: 4px 0 12px; color: var(--teal-2); }
 h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 22px 0 8px; font-weight: 600; }
 .card h2, .login h1 { text-transform: none; letter-spacing: 0; }
-.card h2 { color: var(--text); font-size: 18px; margin: 0 0 8px; }
+.card h2 { color: var(--text); font-size: 16px; margin: 0 0 8px; }
 p { line-height: 1.45; }
 .muted { color: var(--muted); }
 .note { background: #12211f; border: 1px solid #1f3d38; color: var(--teal-2); border-radius: 12px; padding: 10px 12px; margin: 0 0 14px; font-size: 14px; }
@@ -54,10 +54,10 @@ p { line-height: 1.45; }
 .card button.block, .stack { display: flex; flex-direction: column; gap: 8px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); margin: 12px 0 0; }
 label > input, label > select, label > textarea { margin-top: 5px; }
-input, select, textarea { width: 100%; max-width: 100%; min-width: 0; min-height: 50px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #101010; font-size: 17px; }
+input, select, textarea { width: 100%; max-width: 100%; min-width: 0; min-height: 50px; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #101010; font-size: 16px; }
 textarea { min-height: 90px; resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--teal); }
-.btn, button.btn { display: inline-block; min-height: 52px; border-radius: 14px; border: 1px solid var(--teal); padding: 12px 14px; background: var(--teal); color: #111; font-weight: 700; font-size: 17px; line-height: 1; }
+.btn, button.btn { display: inline-block; min-height: 52px; border-radius: 14px; border: 1px solid var(--teal); padding: 12px 14px; background: var(--teal); color: #111; font-weight: 700; font-size: 15px; line-height: 1.15; }
 .btn.full { display: block; width: 100%; margin: 10px 0; }
 .btn.ghost { background: transparent; color: var(--teal); }
 .btn.danger { background: transparent; color: var(--red); border-color: var(--red); }
@@ -93,15 +93,15 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
 .progress-now { margin: 4px 0 0; }
 
 .times { width: 100%; border-collapse: collapse; margin: 8px 0 0; }
-.times th, .times td { text-align: left; padding: 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 16px; }
+.times th, .times td { text-align: left; padding: 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 14px; }
 .times th { color: var(--muted); font-weight: 600; width: 48%; padding-right: 8px; }
 .loc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .loc-actions .btn { flex: 1 1 140px; }
 .list-btn { display: block; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 0 0 10px; min-height: 48px; color: var(--text); font: inherit; }
 .list-btn.pending-request { border-color: var(--teal); background: #1d1a12; box-shadow: 0 0 0 1px rgba(95, 214, 196, .25); }
-.title { font-weight: 700; font-size: 18px; }
-.sub { color: var(--muted); font-size: 15px; margin-top: 3px; word-break: break-word; }
-.when { color: var(--teal-2); font-weight: 700; font-size: 15px; }
+.title { font-weight: 700; font-size: 16px; }
+.sub { color: var(--muted); font-size: 14px; margin-top: 3px; word-break: break-word; }
+.when { color: var(--teal-2); font-weight: 700; font-size: 14px; }
 .sheet { background: #fff; color: #161616; border-radius: 12px; padding: 18px; overflow-wrap: anywhere; }
 .sheet h2, .sheet p { color: #161616; }
 .sheet .who { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
@@ -137,12 +137,12 @@ body.bookpage .top {
 body.bookpage .logo { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; background: #111; flex: 0 0 auto; }
 body.bookpage a.logolink { display: flex; flex: 0 0 auto; align-items: center; width: fit-content; min-width: min-content; line-height: 0; text-decoration: none; color: inherit; }
 body.bookpage a.logolink:not([href]) { cursor: default; }
-body.bookpage .brand { flex: 1; min-width: 0; color: var(--teal); font-weight: 700; font-size: 19px; letter-spacing: .3px; }
+body.bookpage .brand { flex: 1; min-width: 0; color: var(--teal); font-weight: 700; font-size: 17px; letter-spacing: .3px; }
 body.bookpage .brand .coname { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.bookpage .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; letter-spacing: 0; }
 body.bookpage .brand .cosite { display: block; margin-top: 1px; color: var(--book-theme-muted, var(--muted)); font-weight: 400; font-size: 12px; letter-spacing: 0; text-decoration: underline; text-underline-offset: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .bookpage main { padding: 16px 16px 40px; max-width: 720px; margin: 0 auto; }
-.bookpage h1 { font-size: 22px; margin: 4px 0 12px; color: var(--teal-2); }
+.bookpage h1 { font-size: 20px; margin: 4px 0 12px; color: var(--teal-2); }
 .bookpage .two { display: flex; gap: 10px; }
 .bookpage .two label { flex: 1; min-width: 0; }
 .bookpage .err { color: var(--red); margin: 12px 0 0; min-height: 0; }
@@ -153,7 +153,7 @@ body.bookpage .brand .cosite { display: block; margin-top: 1px; color: var(--boo
 .bookpage .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .badge.requested { color: var(--teal-2); }
 .badge.declined { color: var(--red); }
-.bookpage .card .title { font-weight: 700; font-size: 18px; }
+.bookpage .card .title { font-weight: 700; font-size: 16px; }
 .pend-actions { display: flex; gap: 8px; margin-top: 10px; }
 .pend-actions .btn { flex: 1; margin: 0; }
 .btn.approve { background: var(--green); color: #0b0b0b; }
@@ -633,7 +633,7 @@ body.bookpage .gcv-lines { isolation: isolate; }
 .trip-log li { margin: 4px 0; font-size: 15px; }
 .trip-stop { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .trip-stop .sub { flex-basis: 100%; margin: 0; }
-.trip-add input { font-size: 17px; }
+.trip-add input { font-size: 16px; }
 
 /* Platform admin: compact tappable company rows (#/admin) open the company page (#/admin/company/<id>). */
 .company-row { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 64px; padding: 14px 40px 14px 14px; text-decoration: none; color: var(--text); -webkit-tap-highlight-color: transparent; }
@@ -661,7 +661,12 @@ label.check.ride-pick input { width: 22px; height: 22px; min-height: 22px; margi
 #del-rides-confirm .title { font-weight: 700; }
 /* Iron Gate parity, batch A (Dec 9, 2026): Rides tabs, Today block, mark paid, client search, share text, account card */
 .ridetabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 12px; }
-.ridetab { min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 16px; padding: 8px 6px; }
+.ridetab { min-width: 0; min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-weight: 700; font-size: 14px; padding: 8px 4px; white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+/* Narrow phones or larger text (Dec 19, 2026): shrink ride-list tabs and bottom tabs a little so labels stay on one line. */
+@media (max-width: 380px) {
+  .ridetab { font-size: clamp(12px, 3.4vw, 14px); padding-left: 2px; padding-right: 2px; }
+  .tabs button { font-size: clamp(12px, 3.4vw, 14px); padding-left: 1px; padding-right: 1px; }
+}
 .ridetab.on { background: var(--teal); border-color: var(--teal); color: #111; }
 .list-btn .row { align-items: flex-start; }
 .list-btn .row .title { min-width: 0; overflow-wrap: anywhere; }
@@ -797,3 +802,7 @@ body.bookpage .back-to-app {
 body.bookpage .back-to-app svg { display: block; flex: 0 0 auto; }
 body.bookpage .back-to-app:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 359px) { body.bookpage .back-to-app span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
+
+/* Mobile type scale (Dec 19, 2026): base 17px -> 15px so text is not oversized on phones (Samsung S25 screenshot).
+   Inputs stay 16px so mobile browsers never zoom in on focus. Ride-list tabs (.ridetab) and bottom tabs (.tabs button)
+   never break mid-word: #view sets overflow-wrap: anywhere for long links/emails, which is reset on these tab buttons. */
