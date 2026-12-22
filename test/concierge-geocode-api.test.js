@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { unstable_dev } from "wrangler";
-import { call, applyMigrations, owner } from "./helpers-concierge.js";
+import { call, applyMigrations, owner, futureDate } from "./helpers-concierge.js";
 
 test("base address and concierge pickup geocoding fall back to the maps proxy when Google refuses", { timeout: 240000 }, async () => {
   const seen = [];
@@ -64,7 +64,7 @@ test("base address and concierge pickup geocoding fall back to the maps proxy wh
     const setup = await call(worker, "/api/concierge/setup", { method: "POST", body: { token: made.data.setupToken, password: "concierge-pass-123", policyConfirmed: true } });
     const cb = { cookie: setup.cbCookie, csrf: setup.data.csrf };
     await call(worker, "/api/rate-sheet", { method: "PUT", session: own, body: { enabled: true, rateSheet: { vehicles: [{ name: "SUV", seats: 6, base: "30", perMile: "4" }] } } });
-    const s = await call(worker, "/api/concierge/search", { method: "POST", session: cb, body: { guestFirst: "Al", guestInitial: "B", pickup: "Alpharetta", dropoff: "Alpharetta, GA 30009", date: "2026-12-20", time: "10:00", passengers: 1, bags: 0 } });
+    const s = await call(worker, "/api/concierge/search", { method: "POST", session: cb, body: { guestFirst: "Al", guestInitial: "B", pickup: "Alpharetta", dropoff: "Alpharetta, GA 30009", date: futureDate(3), time: "10:00", passengers: 1, bags: 0 } });
     assert.equal(s.status, 200, JSON.stringify(s.data));
     // 200 means the pickup was placed (an unplaceable pickup is a 400). The list can still be empty here because this
     // mock also refuses Google Routes, so no company can price the trip.
