@@ -68,7 +68,7 @@ test("batch B: return stages, tip in invoice total, driver-only notes, nearest d
     const ret = await step(worker, sam.session, round2.id, "Return on my way", "Dropped off");
     assert.equal(ret.status, 200);
     assert.equal(ret.data.ride.schedule.nav.label, "Navigate to return pickup");
-    assert.match(ret.data.ride.schedule.nav.url, /destination=1%20Main%20St$|destination=ATL%20Airport/);
+    assert.match(ret.data.ride.schedule.nav.url, /destination=1%20Main%20St&travelmode=driving|destination=ATL%20Airport&travelmode=driving/);
     assert.equal((await step(worker, sam.session, round2.id, "Return arrived", "Return on my way")).status, 200);
     const undone = await step(worker, sam.session, round2.id, "Return on my way", "Return arrived", true);
     assert.equal(undone.status, 200);

@@ -89,5 +89,5 @@ test("progress entries: pickup + planned stops on Picked up, drop-off on Complet
 });
 
 test("navigate link opens Google Maps directions to the stop", () => {
-  assert.equal(mapsDirectionsUrl("5 Elm St, Atlanta"), "https://www.google.com/maps/dir/?api=1&destination=5%20Elm%20St%2C%20Atlanta&travelmode=driving");
+  assert.equal(mapsDirectionsUrl("5 Elm St, Atlanta"), "https://www.google.com/maps/dir/?api=1&destination=5%20Elm%20St%2C%20Atlanta&travelmode=driving&dir_action=navigate");
 });
