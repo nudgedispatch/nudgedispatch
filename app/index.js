@@ -1144,11 +1144,26 @@ function minutesBetween(start, end) {
   return Math.round((end - start) / 6e4);
 }
 __name(minutesBetween, "minutesBetween");
+// Collapse newlines/tabs/repeated spaces in an address so the maps apps get one clean line.
+function cleanMapsAddress(value) {
+  return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+__name(cleanMapsAddress, "cleanMapsAddress");
 function mapsDirectionsUrl(address, waypoints) {
-  const via = Array.isArray(waypoints) && waypoints.length ? "&waypoints=" + encodeURIComponent(waypoints.join("|")) : "";
-  return "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(address) + via;
+  const stops = Array.isArray(waypoints) ? waypoints.map(cleanMapsAddress).filter(Boolean) : [];
+  const via = stops.length ? "&waypoints=" + encodeURIComponent(stops.join("|")) : "";
+  // travelmode + dir_action=navigate make the Google Maps app open straight into the driving route
+  // (iPhone opened the bare map without them, Gold Standard Limo report, Dec 22, 2026).
+  return "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(cleanMapsAddress(address)) + via + "&travelmode=driving&dir_action=navigate";
 }
 __name(mapsDirectionsUrl, "mapsDirectionsUrl");
+// Apple Maps directions (driving). With waypoints, Apple chains stops as "A+to:B+to:C" in daddr.
+function appleMapsDirectionsUrl(address, waypoints) {
+  const stops = Array.isArray(waypoints) ? waypoints.map(cleanMapsAddress).filter(Boolean) : [];
+  const daddr = stops.concat([cleanMapsAddress(address)]).map(encodeURIComponent).join("+to:");
+  return "https://maps.apple.com/?daddr=" + daddr + "&dirflg=d";
+}
+__name(appleMapsDirectionsUrl, "appleMapsDirectionsUrl");
 function rideSchedule(ride) {
   const progress = isProgressStep(ride.progress) ? ride.progress : "";
   const round = ride.round === true || STAGE_ONLY.includes(progress);
@@ -1201,7 +1216,7 @@ function rideSchedule(ride) {
       returnWaitingMinutes: minutesBetween(retArrived, retPicked),
       returnTripMinutes: minutesBetween(retPicked, retDropped)
     } : {},
-    nav: navAddress ? { label: navLabel, url: mapsDirectionsUrl(navAddress, stops) } : null
+    nav: navAddress ? { label: navLabel, url: mapsDirectionsUrl(navAddress, stops), appleUrl: appleMapsDirectionsUrl(navAddress, stops) } : null
   };
 }
 __name(rideSchedule, "rideSchedule");

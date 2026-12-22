@@ -1304,7 +1304,7 @@ async function renderRides(gen) {
       if (gen !== renderGen) { maps.cancel(); return; }
       if (!next.data.ok) { maps.cancel(); stepBtn.disabled = false; formError(next.data.error || "Could not save that step."); route(); return; }
       const nav = next.data.ride && next.data.ride.schedule && next.data.ride.schedule.nav;
-      if (shouldAutoOpenMaps(goingTo, false)) maps.go(nav && nav.url);
+      if (shouldAutoOpenMaps(goingTo, false)) maps.go(nav && nav.url, nav && nav.appleUrl);
       else maps.cancel();
       route();
       return;
@@ -1524,7 +1524,7 @@ async function renderRide(id, gen) {
     ${confirmDetailHtml(ride)}
     <div class="stack noprint">
       ${ride.status === "requested" && !driverView ? `${trialClosed() ? trialPausedHtml() : approveBlockHtml(ride, 'id="final-fare"', 'id="approve"', fleetOwner ? roster : null, 'id="approve-driver"')}<div class="pend-actions"><button class="btn ghost" id="decline" type="button">Decline</button></div>` : ""}
-      ${schedule.nav ? `<a class="btn ghost" id="maps" href="${esc(schedule.nav.url)}" target="_blank" rel="noopener">${esc(schedule.nav.label)}</a>` : ""}
+      ${navButtonsHtml(schedule.nav)}
       ${flightChipHtml(ride)}
       ${schedule.nextLabel ? `<p class="sub progress-now">Progress: ${esc(schedule.now || "")}</p><button class="btn stage" id="step" type="button">${esc(schedule.nextLabel)}</button><p class="step-note" id="step-note">${esc(stepContactNote(schedule.nextStep, smsInfo))}</p>` : ""}
       ${smsInfo && smsInfo.data && smsInfo.data.ok && smsInfo.data.addon && ride.status === "scheduled" && !driverView ? `<div class="card sms-box"><button class="btn ghost" id="sms-omw" type="button" ${smsInfo.data.ready ? "" : "disabled"}>Text client: on my way</button><p class="sub" id="sms-msg">${smsInfo.data.ready ? "You'll see the text before it is sent." : esc(smsInfo.data.problem)}</p></div>` : ""}
@@ -1616,7 +1616,7 @@ async function renderRide(id, gen) {
     if (gen !== renderGen) { maps.cancel(); return; }
     if (!next.data.ok) { maps.cancel(); return formError(next.data.error); }
     const nav = next.data.ride && next.data.ride.schedule && next.data.ride.schedule.nav;
-    if (shouldAutoOpenMaps(goingTo, false)) maps.go(nav && nav.url);
+    if (shouldAutoOpenMaps(goingTo, false)) maps.go(nav && nav.url, nav && nav.appleUrl);
     else maps.cancel();
     route();
   };
@@ -4019,14 +4019,50 @@ function shouldAutoOpenMaps(step, undo) {
   return undo !== true && (step === "En route" || step === "Picked up" || step === "Return on my way" || step === "Return picked up");
 }
 
+// iPhone/iPad (including iPadOS desktop-class UA). iPhone drivers open Apple Maps with the route
+// filled in; Google Maps stays available as a second button.
+function isIos() {
+  const ua = navigator.userAgent || "";
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+// Ride-screen navigate buttons. Android/desktop: one Google Maps button (new tab).
+// iOS: Apple Maps as the main button, opened in the same window so iOS hands off to the Apple Maps
+// app directly (a new tab / blank-tab redirect could drop the destination), plus a Google Maps button.
+function navButtonsHtml(nav) {
+  if (!nav) return "";
+  if (isIos() && nav.appleUrl) {
+    return `<a class="btn ghost" id="maps" href="${esc(nav.appleUrl)}">${esc(nav.label)}</a>`
+      + `<a class="btn ghost" id="maps-google" href="${esc(nav.url)}" target="_blank" rel="noopener">Google Maps</a>`;
+  }
+  return `<a class="btn ghost" id="maps" href="${esc(nav.url)}" target="_blank" rel="noopener">${esc(nav.label)}</a>`;
+}
+
+// Trip-report stop navigate link, same iOS/Android split as the ride-screen button.
+function stopNavHtml(n) {
+  if (isIos() && n.appleUrl) {
+    return `<a class="btn ghost" href="${esc(n.appleUrl)}">Navigate (Apple Maps)</a> `
+      + `<a class="btn ghost" href="${esc(n.url)}" target="_blank" rel="noopener">Google Maps</a>`;
+  }
+  return `<a class="btn ghost" href="${esc(n.url)}" target="_blank" rel="noopener">Navigate</a>`;
+}
+
 // Open a window in the click (sync) so iOS Safari / Android Chrome PWAs don't block Maps
 // after the step save. If the pre-opened tab is missing, fall back to this window.
+// On iOS no blank tab is pre-opened: the Universal Link handoff from a blank tab could open
+// Maps without the route. iOS goes straight to Apple Maps in this window after the step saves.
 function openMapsWhenStepSaved(step) {
   if (!shouldAutoOpenMaps(step, false)) return { go() {}, cancel() {} };
+  const ios = isIos();
   let win = null;
-  try { win = window.open("about:blank", "_blank"); } catch (e) { win = null; }
+  if (!ios) { try { win = window.open("about:blank", "_blank"); } catch (e) { win = null; } }
   return {
-    go(url) {
+    go(url, appleUrl) {
+      if (ios) {
+        const target = appleUrl || url;
+        if (target) location.href = target;
+        return;
+      }
       if (!url) { this.cancel(); return; }
       if (win && !win.closed) {
         try { win.location = url; return; } catch (e) {}
@@ -5205,7 +5241,7 @@ function tripCardHtml(ride, trip) {
     <h2>Trip report</h2>
     ${entries.length ? `<ol class="trip-log">${entries.map((e) => `<li>${esc(tripEntryText(e, entries))}</li>`).join("")}</ol>` : `<p class="sub">Nothing logged yet. Pickup and drop-off are logged when you tap Picked up and Dropped off.</p>`}
     ${write ? stops.map((s) => `<div class="trip-stop" data-stop="${esc(s.seq)}"><p class="sub"><strong>${esc(s.address)}</strong></p>
-      ${navFor(s.seq) ? `<a class="btn ghost" href="${esc(navFor(s.seq).url)}" target="_blank" rel="noopener">Navigate</a>` : ""}
+      ${navFor(s.seq) ? stopNavHtml(navFor(s.seq)) : ""}
       ${tapped("arrived", s.seq) ? "" : `<button class="btn ghost" type="button" data-trip-tap="arrived" data-seq="${esc(s.seq)}">Arrived</button>`}
       ${tapped("arrived", s.seq) && !tapped("departed", s.seq) ? `<button class="btn ghost" type="button" data-trip-tap="departed" data-seq="${esc(s.seq)}">Departed</button>` : ""}
     </div>`).join("") : ""}

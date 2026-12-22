@@ -69,7 +69,7 @@ test("trip report: ordered append-only log per ride, Add stop rule, permissions,
     const s1 = await add(sam.session, hourly2, { kind: "stop", address: "Lenox Square", lat: 33.8463, lng: -84.3621 });
     assert.equal(s1.status, 201, JSON.stringify(s1.data));
     assert.equal(s1.data.entry.seq, 2);
-    assert.equal(s1.data.trip.navigate[0].url, "https://www.google.com/maps/dir/?api=1&destination=Lenox%20Square&travelmode=driving");
+    assert.equal(s1.data.trip.navigate[0].url, "https://www.google.com/maps/dir/?api=1&destination=Lenox%20Square&travelmode=driving&dir_action=navigate");
     assert.equal((await add(sam.session, hourly2, { kind: "arrived", refSeq: 2 })).status, 201);
     assert.equal((await add(sam.session, hourly2, { kind: "departed", refSeq: 2 })).status, 201);
     assert.equal((await add(sam.session, hourly2, { kind: "stop", address: "Ponce City Market" })).data.entry.seq, 5);

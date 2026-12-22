@@ -133,8 +133,20 @@ export function tripEntryJson(row) {
   };
 }
 
+// Collapse newlines/tabs/repeated spaces in an address so the maps apps get one clean line.
+export function cleanMapsAddress(value) {
+  return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+
 export function mapsDirectionsUrl(address) {
-  return "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(String(address || "")) + "&travelmode=driving";
+  return "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(cleanMapsAddress(address)) + "&travelmode=driving&dir_action=navigate";
+}
+
+// Apple Maps directions (driving). With waypoints, Apple chains stops as "A+to:B+to:C" in daddr.
+export function appleMapsDirectionsUrl(address, waypoints) {
+  const stops = Array.isArray(waypoints) ? waypoints.map(cleanMapsAddress).filter(Boolean) : [];
+  const daddr = stops.concat([cleanMapsAddress(address)]).map(encodeURIComponent).join("+to:");
+  return "https://maps.apple.com/?daddr=" + daddr + "&dirflg=d";
 }
 
 export function isMissingTripSchema(error) {

@@ -6,7 +6,7 @@ import {
   todayEt, validIsoDate, effectiveStatus, sniffImage, uploadProblem, readExpiry, classifyOcr,
   sha256Hex, docKey, summarizeDocs, blockReason, docJson, slotsJson, isMissingDocsSchema,
 } from "./driver-docs.js";
-import { readTripEntry, progressEntries, tripEntryJson, canAddTripStop, mapsDirectionsUrl, isMissingTripSchema } from "./trip-log.js";
+import { readTripEntry, progressEntries, tripEntryJson, canAddTripStop, mapsDirectionsUrl, appleMapsDirectionsUrl, isMissingTripSchema } from "./trip-log.js";
 
 const ID_RE = /^[0-9a-f-]{36}$/;
 const SCHEMA_MISSING = "Database update needed before driver documents can be used.";
@@ -393,7 +393,7 @@ function tripJson(ride, rows, user) {
     canWrite: !!(user && ride.driver_user_id && ride.driver_user_id === user.userId),
     canAddStop: canAddTripStop(ride),
     entries: rows.map(tripEntryJson),
-    navigate: rows.filter((r) => r.kind === "stop").map((r) => ({ seq: r.seq, url: mapsDirectionsUrl(r.address) })),
+    navigate: rows.filter((r) => r.kind === "stop").map((r) => ({ seq: r.seq, url: mapsDirectionsUrl(r.address), appleUrl: appleMapsDirectionsUrl(r.address) })),
   };
 }
 

@@ -136,7 +136,7 @@ test("multi-stop booking: price on request, stored stops, owner views, CSV, invo
     assert.equal(badCreate.status, 400);
     const noStops = await call(worker, "/api/rides", { method: "POST", session, body: { clientId: client.data.client.id, date: futureDate(4), time: "09:30", pickup: "Hotel", dropoff: "Airport", passengers: 1, fare: "99" } });
     assert.deepEqual(noStops.data.ride.stops, []);
-    assert.equal(noStops.data.ride.schedule.nav.url, "https://www.google.com/maps/dir/?api=1&destination=Hotel");
+    assert.equal(noStops.data.ride.schedule.nav.url, "https://www.google.com/maps/dir/?api=1&destination=Hotel&travelmode=driving&dir_action=navigate");
 
     // Driver navigation after pickup goes via the stops.
     let from = "";
@@ -147,7 +147,7 @@ test("multi-stop booking: price on request, stored stops, owner views, CSV, invo
     }
     const picked = await call(worker, `/api/rides/${rideId}`, { session });
     assert.equal(picked.data.ride.schedule.nav.label, "Navigate to drop-off via 2 stops");
-    assert.equal(picked.data.ride.schedule.nav.url, "https://www.google.com/maps/dir/?api=1&destination=Airport&waypoints=" + encodeURIComponent("Office|Gym"));
+    assert.equal(picked.data.ride.schedule.nav.url, "https://www.google.com/maps/dir/?api=1&destination=Airport&waypoints=" + encodeURIComponent("Office|Gym") + "&travelmode=driving&dir_action=navigate");
     await call(worker, `/api/rides/${rideId}/progress`, { method: "POST", session, body: { step: "Completed", from } });
 
     // Invoice: stops in the trip table data and the text.
