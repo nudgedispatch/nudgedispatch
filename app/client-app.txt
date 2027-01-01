@@ -3693,6 +3693,7 @@ async function adminCardAction(button, card) {
     const word = testInvoice ? "Test" : "Live";
     msg.style.color = "var(--green)";
     msg.innerHTML = word + " subscription " + esc(result.data.subscriptionId) + " (" + esc(result.data.status) + ")." + (result.data.invoiceUrl ? ` First invoice (${testInvoice ? "test" : "live"}): <a href="${esc(result.data.invoiceUrl)}" target="_blank" rel="noopener">open</a>` : "");
+    if (result.data.notice) msg.innerHTML += `<br><strong class="billing-notice" role="status">${esc(result.data.notice)}</strong>`;
     return;
   }
   if (button.dataset.act === "free-on" || button.dataset.act === "free-off") {

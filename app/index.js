@@ -4349,6 +4349,8 @@ async function platformSmsChange(request, env, id) {
   return json({ ok: true, id, billing: billingJson(fresh, await driverCountFor(env, id)), note: stripeNote });
 }
 __name(platformSmsChange, "platformSmsChange");
+// Shown when the founding offer (FOUNDER50, setup-fee choice "beta") is expired or inactive in Stripe at start time.
+const FOUNDER50_FALLBACK_NOTICE = "FOUNDER50 is expired or no longer active in Stripe, so the standard setup fee was applied.";
 async function platformStartSubscription(request, env, id) {
   const user = await platformUser(request, env, true);
   if (isResponse(user)) return user;
@@ -4370,12 +4372,18 @@ async function platformStartSubscription(request, env, id) {
     const catalog = await pricesWithProducts(env, [L.base, L.extra, L.setup, ...(sms ? smsLookupKeys() : [])]);
     const prices = catalog.ids;
     let promoId = "";
+    let promoNotice = "";
     const code = setupPromoCode(setupFee);
     if (code) {
       const promo = await findPromotion(env, code);
-      if (!promo) return fail(409, "Promotion code " + code + " was not found in Stripe " + stripeModeWord(env) + " mode.");
-      if (prices[L.setup] && !couponCoversProduct(promo.coupon, catalog.products[L.setup])) return fail(409, "Promotion code " + code + " in Stripe " + stripeModeWord(env) + " mode does not cover the " + PLAN_LABELS[plan] + " setup fee.");
-      promoId = promo.id;
+      if (!promo && code === FOUNDER_PROMO_CODE) {
+        // Expired or inactive FOUNDER50: start the subscription at the standard setup fee instead of a bare 409.
+        promoNotice = FOUNDER50_FALLBACK_NOTICE;
+      } else {
+        if (!promo) return fail(409, "Promotion code " + code + " was not found in Stripe " + stripeModeWord(env) + " mode.");
+        if (prices[L.setup] && !couponCoversProduct(promo.coupon, catalog.products[L.setup])) return fail(409, "Promotion code " + code + " in Stripe " + stripeModeWord(env) + " mode does not cover the " + PLAN_LABELS[plan] + " setup fee.");
+        promoId = promo.id;
+      }
     }
     const drivers = await driverCountFor(env, id);
     const built = subscriptionPlanItems(plan, drivers, sms, prices, setupFee, promoId);
@@ -4401,7 +4409,7 @@ async function platformStartSubscription(request, env, id) {
       .bind(customerId, sub.id, liveFlag, now, sms ? now : null, subStatusToBilling(sub.status) || "incomplete", setupFee, id).run();
     await writeAudit(env, user.userId, "billing.subscribe", "company", id, { name: row.name, plan, sms: sms ? "on" : "off", setup_fee: setupFee, mode: stripeModeWord(env) });
     const inv = sub.latest_invoice && typeof sub.latest_invoice === "object" ? sub.latest_invoice : null;
-    return json({ ok: true, id, setupFee, subscriptionId: sub.id, status: sub.status, invoiceUrl: (inv && inv.hosted_invoice_url) || "", amountDue: inv ? inv.amount_due : null, testMode: liveFlag === 0 }, 201);
+    return json({ ok: true, id, setupFee, subscriptionId: sub.id, status: sub.status, invoiceUrl: (inv && inv.hosted_invoice_url) || "", amountDue: inv ? inv.amount_due : null, testMode: liveFlag === 0, ...(promoNotice ? { notice: promoNotice } : {}) }, 201);
   } catch (error) {
     return stripeFail(env, error);
   }
@@ -7731,7 +7739,7 @@ import { validateRateSheet, sheetForEditor, publicSheetInfo, computeQuote, needs
 import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
 import { billingAccess, billingBanner, lockedView, lockedMessage } from "./access.js";
-import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, SMS_FREE_ACCOUNT_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
+import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, SMS_FREE_ACCOUNT_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, FOUNDER_PROMO_CODE, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
 import { assistedActive, assistedChatOrigin, assistedEnableProblem, assistedJson, assistedLinePaidThrough, assistedPaid, assistedPriceId, grantOf, parseAssistedConfig, sanitizeAssistedConfig, ASSISTED_BOOKING_GRANTS, ASSISTED_UNAVAILABLE_NOTE } from "./assisted-booking.js";
 import { verifyStripeSignature, HANDLED_EVENTS, subStatusToBilling, refsOf, paidThroughMs, webhookLivemodeDecision } from "./stripe_webhook.js";
 import { usCanadaE164, onMyWayMessage, arrivedMessage, sendBlandSms, textingProblem, recipientProblem, smsMode } from "./sms.js";
