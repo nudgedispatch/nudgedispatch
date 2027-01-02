@@ -8,6 +8,8 @@
 //    screen, and booking is never blocked by the conversion. The owner sees an informational notice only.
 //  - Cancel stays available but not prominent: a small link in More > Your plan, with an exit survey.
 //    Cancelling before the 15th ride means no charge, ever.
+//  - Jan 1, 2027 (Jesse): the 15-ride free trial is no longer offered. New self-serve signups pay from day one
+//    (trial_billing = 'paid', see SELF_SERVE_PAID). Companies already on a trial keep it, with all the rules above.
 // A "ride" is a ride with status 'completed' for the company. Requests, drafts, declined and cancelled
 // rides never count. A split different-date round trip counts once (see TRIAL_SPLIT_ROUND_TRIP_COUNTS_AS).
 // Pure functions only, so they can be tested without a database.
@@ -27,8 +29,11 @@ export const TRIAL_STATUSES = ["trial", "active", "ended"];
 // Statuses a platform admin may set. "active" (paying) is set only from Stripe.
 export const ADMIN_TRIAL_STATUSES = ["trial", "ended"];
 export const PAYING_FROM_STRIPE = "Paying status comes from Stripe (trial conversion or a paid subscription) and can't be set by hand.";
-// Self-serve auto-converting trial.
+// Self-serve auto-converting trial (signups from Nov 17, 2026 until the trial was retired on Jan 1, 2027).
 export const AUTO_TRIAL = "auto";
+// Self-serve Solo paid from day one (Jesse, Jan 1, 2027): no trial, no ride count, no trial banner.
+// trial_status is 'active' from signup; Stripe charges the first month when the account is created.
+export const SELF_SERVE_PAID = "paid";
 export const TRIAL_PRICE_TEXT = "$39/month";
 // Mid-trial cancel (decided by Jesse, Nov 17, 2026 8:01 PM ET; hardcoded, no setting): the account closes right
 // after the exit survey, the Stripe subscription is canceled immediately with no invoice and no charge, leftover
@@ -77,6 +82,10 @@ export function isAutoTrial(company) {
   return !!company && company.trial_billing === AUTO_TRIAL;
 }
 
+export function isSelfServePaid(company) {
+  return !!company && company.trial_billing === SELF_SERVE_PAID;
+}
+
 // company: { trial_status, trial_started_at, created_at, trial_ride_limit, trial_days, trial_ended_at, trial_end_reason,
 //            trial_billing, trial_converted_at, trial_canceled_at, trial_notice_dismissed_at }
 // completed: number of rides with status 'completed' for the company.
@@ -97,7 +106,7 @@ export function trialState(company, completed, now = Date.now(), timeLimitDays =
   const base = {
     free: false,
     plan: status, startedAt, endsAt, rideLimit, days, ridesUsed, ridesLeft, daysLeft, timeLimited: timed,
-    auto, convertedAt, canceledAt, needsConversion: false,
+    auto, paidSignup: isSelfServePaid(company), convertedAt, canceledAt, needsConversion: false,
     noticeDismissed: !!num(company && company.trial_notice_dismissed_at)
   };
 
@@ -232,9 +241,10 @@ export function canCancelTrial(company) {
   return isAutoTrial(company) && company.trial_status === "trial" && !num(company.trial_converted_at) && !num(company.trial_canceled_at) && !!company.stripe_subscription_id;
 }
 
-// Paid Solo (converted from the self-serve trial) can cancel from Profile & account too. No further charges.
+// Paid Solo (converted from the self-serve trial, or paid from signup) can cancel from Profile & account too. No further charges.
 export function canCancelPaid(company) {
-  return isAutoTrial(company) && !!num(company.trial_converted_at) && !!company.stripe_subscription_id && company.billing_status !== "canceled";
+  const paidSolo = (isAutoTrial(company) && !!num(company.trial_converted_at)) || isSelfServePaid(company);
+  return paidSolo && !!company.stripe_subscription_id && company.billing_status !== "canceled";
 }
 export function canCancelAccount(company) {
   return canCancelTrial(company) || canCancelPaid(company);
@@ -323,6 +333,7 @@ export function trialJson(t, company) {
     endedAt: t.endedAt,
     endedReason: t.endedReason,
     auto: t.auto,
+    paidSignup: !!t.paidSignup,
     convertedAt: t.convertedAt,
     canceledAt: t.canceledAt,
     canCancel: company ? canCancelTrial(company) : false,

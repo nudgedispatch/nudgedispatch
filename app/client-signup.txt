@@ -192,8 +192,8 @@ function renderForm(cfg) {
   const canceled = new URLSearchParams(location.search).get("canceled") === "1";
   const box = $("#signup-main");
   box.innerHTML = `<section class="card signup-card">
-    <h1>Start your free trial</h1>
-    <p class="note">${esc(cfg.trialHeadline || "15 rides free")}. You'll pick a company code, agree to the terms, and add a card on Stripe's secure page. Your card isn't charged during the trial. After that you're signed in, and your booking page is ready.</p>
+    <h1>Sign up for Solo</h1>
+    <p class="note">Solo is ${esc(cfg.planHeadline || "$39/month")}. You'll pick a company code, agree to the terms, and add a card on Stripe's secure page. Your card is charged ${esc(cfg.dueToday || "$39")} for your first month when your account is created. After that you're signed in, and your booking page is ready.</p>
     ${canceled ? `<p class="err" id="top-err">Adding your card was canceled. Nothing was charged. You can review your details and try again.</p>` : `<p class="err" id="top-err" hidden></p>`}
     <form id="signup-form">
       <div class="signup-step" data-step="1">
@@ -219,9 +219,9 @@ function renderForm(cfg) {
           <label>Website (optional)<input id="website" name="website" type="url" maxlength="120" autocomplete="url" inputmode="url" placeholder="https://"></label>
           <fieldset class="full plan-card">
             <legend>Your plan</legend>
-            <p class="plan-name trial-headline" id="trial-headline">Solo · ${esc(cfg.trialHeadline || "15 rides free")}</p>
-            <p class="sub plan-then">Then ${esc(cfg.monthly)}/mo. No setup fee.</p>
-            <p class="plan-trial-line" id="plan-trial-line">${esc(cfg.trialPlanLine || "")}</p>
+            <p class="plan-name plan-headline" id="plan-headline">Solo · ${esc(cfg.planHeadline || "$39/month")}</p>
+            <p class="sub plan-then">Billed monthly from today. No setup fee.</p>
+            <p class="plan-line" id="plan-line">${esc(cfg.planLine || "")}</p>
             <p class="sub">1 driver (owner-operator).</p>
             <p class="setup-self" id="setup-self"><strong>${esc(cfg.selfSetupLabel || "Self setup (you're doing it now): setup fee waived")}</strong></p>
             <p class="note setup-assisted" id="setup-assisted">${esc(cfg.assistedSetupText || "")} <a href="${esc(cfg.assistedSetupMailto || "mailto:nudgedispatch@gmail.com")}">Email us</a> and we'll set it up for you.</p>
@@ -264,8 +264,8 @@ function renderForm(cfg) {
 
       <div class="signup-step hidden" data-step="3">
         <p class="sub">Step 3 of 3 · Confirm and add card</p>
-        <p class="note">You'll add your card on Stripe's secure page. It isn't charged during your free trial. After that you're signed in, and your booking page is ready.</p>
-        <p class="trial-small-print" id="trial-small-print">${esc(cfg.trialSmallPrint || "")}</p>
+        <p class="note">You'll add your card on Stripe's secure page. We charge it ${esc(cfg.dueToday || "$39")} for your first month as soon as it's saved. After that you're signed in, and your booking page is ready.</p>
+        <p class="plan-small-print" id="plan-small-print">${esc(cfg.planSmallPrint || "")}</p>
         <label class="full terms-check"><input id="slugPermanentConfirmed" type="checkbox" required> <span>I understand my company code can't be changed.</span></label>
         <label class="full terms-check"><input id="termsAccepted" type="checkbox" required> <span>I agree to the <a href="${esc(cfg.termsUrl)}" target="_blank" rel="noopener">Terms of Service</a> and <a href="${esc(cfg.privacyUrl)}" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
         <p class="note saas-notice" id="saas-notice">${esc(cfg.saasNoticeText || "Nudge is dispatch software. You set your own prices. Suggested rates are optional and based on the city and options you pick.")}</p>

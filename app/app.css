@@ -515,8 +515,8 @@ body.bookpage .brand small { color: var(--book-theme-muted, var(--muted)); }
 .cancel-actions { display: grid; gap: 10px; margin: 12px 0; }
 .feedback-row { border-top: 1px solid #262626; padding: 8px 0; }
 .feedback-row:first-child { border-top: 0; }
-.signup-card .trial-small-print { font-size: 13px; color: var(--muted, #9a9a9a); margin: 8px 0 4px; }
-.signup-card .plan-trial-line { margin: 4px 0 8px; color: var(--text); }
+.signup-card .plan-small-print { font-size: 13px; color: var(--muted, #9a9a9a); margin: 8px 0 4px; }
+.signup-card .plan-line { margin: 4px 0 8px; color: var(--text); }
 /* Profile & account (gear) */
 .gear { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 999px; color: var(--muted); text-decoration: none; }
 .gear:hover, .gear:focus-visible, .gear.on { color: var(--text); background: #1c1c1c; }
@@ -527,7 +527,7 @@ body.bookpage .brand small { color: var(--book-theme-muted, var(--muted)); }
 .profile-cancel { margin: 4px 0 28px; font-size: 13px; text-align: center; }
 .profile-cancel a { color: var(--muted); }
 /* 15-rides headline stays on one line (390 to 1280+) */
-.signup-card .trial-headline { white-space: nowrap; overflow: hidden; text-overflow: clip; font-size: clamp(17px, 5.2vw, 22px); line-height: 1.25; }
+.signup-card .plan-headline { white-space: nowrap; overflow: hidden; text-overflow: clip; font-size: clamp(17px, 5.2vw, 22px); line-height: 1.25; }
 /* PayPal invoices */
 #pp-invoice { margin: 10px 0; }
 #pp-invoice .err:empty, #paypal-card .err:empty { display: none; }

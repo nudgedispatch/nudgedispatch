@@ -1864,7 +1864,7 @@ async function notifyCancellation(env, info) {
   const text = [
     info.mode === "paid" ? "A paid Solo subscription was canceled." : "A free trial was canceled.",
     "Company: " + (company && company.name || info.companyId),
-    "Rides used: " + info.ridesUsed + " of " + TRIAL_RIDE_LIMIT,
+    info.mode === "paid" ? "Rides completed: " + info.ridesUsed : "Rides used: " + info.ridesUsed + " of " + TRIAL_RIDE_LIMIT,
     "Reasons: " + (info.reasons ? info.reasons.join(", ") : "(skipped)"),
     "Comment: " + (info.details || "(none)")
   ].join("\n");
@@ -3191,7 +3191,7 @@ async function startSignup(request, env) {
   }
   try {
     const L = LOOKUP[PUBLIC_BILLING_PLAN];
-    // Check the Solo price exists before sending anyone to Stripe, so the trial can always convert.
+    // Check the Solo price exists before sending anyone to Stripe, so the first month can always be charged.
     const prices = await pricesByLookup(env, [L.base]);
     if (!prices[L.base]) {
       await env.DB.prepare("UPDATE signups SET status = 'abandoned' WHERE id = ?").bind(signupId).run();
@@ -3233,7 +3233,7 @@ async function fulfillSignup(env, session, signup) {
   const now = Date.now();
   const customerId = typeof session.customer === "string" ? session.customer : session.customer && session.customer.id;
   if (!customerId) return { companyId: null, result: "ignored: missing customer", error: "Stripe did not save the card. Try again." };
-  // Card saved in setup mode (not charged). Cards only.
+  // Card saved in setup mode. Cards only. The first month is charged below when the subscription starts.
   const si = session.setup_intent && typeof session.setup_intent === "object"
     ? session.setup_intent
     : typeof session.setup_intent === "string" ? await stripe(env, "GET", "/v1/setup_intents/" + encodeURIComponent(session.setup_intent), { expand: ["payment_method"] }) : null;
@@ -3245,11 +3245,21 @@ async function fulfillSignup(env, session, signup) {
   const priceId = prices[LOOKUP[PUBLIC_BILLING_PLAN].base];
   if (!priceId) return { companyId: null, result: "ignored: missing Solo price", error: "Billing is not available right now. Email nudgedispatch@gmail.com." };
   // Idempotent per signup: the return page and the webhook may both get here.
-  const sub = await stripe(env, "POST", "/v1/subscriptions", trialSubscriptionParams({
-    customerId, priceId, paymentMethodId: pm.id, signupId: signup.id, slug: signup.booking_slug, nowMs: now
-  }), "nudge-signup-sub-" + signup.id);
+  // Paid from day one (Jan 1, 2027): no trial_end, so Stripe charges the first month now. A declined card fails the
+  // call (payment_behavior error_if_incomplete): no company is created and the signup is closed so it can be restarted.
+  let sub;
+  try {
+    sub = await stripe(env, "POST", "/v1/subscriptions", paidSubscriptionParams({
+      customerId, priceId, paymentMethodId: pm.id, signupId: signup.id, slug: signup.booking_slug
+    }), "nudge-signup-sub-" + signup.id);
+  } catch (error) {
+    if (!(error instanceof StripeError) || error.status !== 402) throw error;
+    await env.DB.prepare("UPDATE signups SET status = 'abandoned' WHERE id = ? AND status = 'pending'").bind(signup.id).run();
+    return { companyId: null, result: "ignored: first payment failed", error: "Stripe couldn't charge your card (" + error.message + "). " + SIGNUP_CARD_DECLINED };
+  }
   const subscriptionId = sub && sub.id || "";
-  if (!subscriptionId) return { companyId: null, result: "ignored: missing subscription", error: "Stripe did not start the trial. Try again." };
+  if (!subscriptionId) return { companyId: null, result: "ignored: missing subscription", error: "Stripe did not start your Solo plan. Try again." };
+  const paidNow = sub.status === "active";
   const companyId = crypto.randomUUID();
   const userId = crypto.randomUUID();
   const kind = kindForPlan(PUBLIC_BILLING_PLAN);
@@ -3258,13 +3268,15 @@ async function fulfillSignup(env, session, signup) {
   try {
     await env.DB.batch([
       env.DB.prepare(
+        // Paid Solo from signup: trial_status 'active', trial_billing 'paid', no free rides (trial_ride_limit 0).
+        // The paid-through date comes from the subscription now, in case the first invoice.paid webhook lands first.
         `INSERT INTO companies (id, name, created_at, kind, status, booking_slug, trial_status, trial_started_at, trial_ride_limit, trial_days, trial_billing, billing_plan,
            sms_addon_enabled, sms_addon_updated_at, setup_fee, signup_id, terms_accepted_at, terms_version,
-           stripe_customer_id, stripe_subscription_id, stripe_livemode, billing_status, billing_updated_at, billing_past_due_at)
-         VALUES (?, ?, ?, ?, 'active', ?, 'trial', ?, ?, ?, 'auto', ?, 0, ?, 'charge', ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-      ).bind(companyId, signup.company_name || "My car service", now, kind, signup.booking_slug, now, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, PUBLIC_BILLING_PLAN, now,
+           stripe_customer_id, stripe_subscription_id, stripe_livemode, billing_status, billing_updated_at, billing_past_due_at, billing_last_paid_at, billing_paid_through)
+         VALUES (?, ?, ?, ?, 'active', ?, 'active', ?, 0, 0, ?, ?, 0, ?, 'charge', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+      ).bind(companyId, signup.company_name || "My car service", now, kind, signup.booking_slug, now, SELF_SERVE_PAID, PUBLIC_BILLING_PLAN, now,
         signup.id, signup.terms_accepted_at || now, signup.terms_version || SIGNUP_TERMS_VERSION,
-        customerId, subscriptionId, liveFlag, billingStatus, now),
+        customerId, subscriptionId, liveFlag, billingStatus, now, paidNow ? now : null, paidNow ? subPeriodEndMs(sub) : null),
       env.DB.prepare(
         `INSERT INTO users (id, company_id, email, password_hash, password_salt, password_iterations, password_kdf, created_at, password_changed_at, full_name, phone, terms_accepted_at, terms_version)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -3298,9 +3310,9 @@ async function fulfillSignup(env, session, signup) {
   // Card summary (brand + last 4 only) for More > Payment method. Already the customer's default.
   const summary = cardSummary(pm);
   if (summary) {
-    try { await saveCardSummary(env, companyId, summary); } catch { /* best-effort; trial already started */ }
+    try { await saveCardSummary(env, companyId, summary); } catch { /* best-effort; the plan already started */ }
   }
-  return { companyId, userId, result: "signup fulfilled (15-ride trial)" };
+  return { companyId, userId, result: "signup fulfilled (paid Solo)" };
 }
 __name(fulfillSignup, "fulfillSignup");
 async function completeSignup(request, env) {
@@ -7736,7 +7748,7 @@ import bookQrCss from "./book-qr.css";
 import { bookingUrlFor, qrSvg, qrPng, qrManifest, qrPageHtml, qrUnavailableHtml } from "./booking-qr.js";
 import { readAnalyticsId, storedAnalyticsId, allowAnalyticsCsp, withAnalyticsHtml, analyticsLoaderJs } from "./analytics-tag.js";
 import { validateRateSheet, sheetForEditor, publicSheetInfo, computeQuote, needsDistance, formatCents, TRIP_TYPES, TRIP_LABELS } from "./quote-engine.js";
-import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
+import { trialState, trialBanner, trialBlockedMessage, applyTrialChange, trialJson, TRIAL_RIDE_LIMIT, TRIAL_CANCEL_MODE, TRIAL_STRIPE_HORIZON_DAYS, CANCEL_REASONS, canCancelTrial, canCancelPaid, trialCancelColumns, cancelFeedback, stripeTrialEnd, isAutoTrial, SELF_SERVE_PAID, moveBackToTrial, trialCompletedRideSql } from "./trial.js";
 import { shouldSplitRoundTrip, splitRoundTripFareCents, roundTripGroupId, flipAirport, isSplitLeg } from "./round-trip-legs.js";
 import { billingAccess, billingBanner, lockedView, lockedMessage } from "./access.js";
 import { normPlan, planOf, kindForPlan, smsAllowed, smsOn, billingJson, payingNow, smsEnableProblem, SMS_NOT_PAYING_NOTE, SMS_FREE_ACCOUNT_NOTE, stripe, stripeKeyProblem, stripeKeyClass, stripeKeyMode, stripeWebhookMode, billingConnection, StripeError, pricesByLookup, pricesWithProducts, smsSetupPromoCode, isCardPaymentMethod, cardOnlyPaymentConfig, findPromotion, couponCoversProduct, FOUNDER_PROMO_CODE, smsSetupInvoiceItem, normSetupFee, setupFeeOf, setupFeeFromBody, setupPromoCode, cardSummary, paymentMethodJson, subscriptionPlanItems, smsLookupKeys, reportSmsUsage, LOOKUP, SMS_METER_EVENT, SMS_PRICE_TEXT, SMS_COMING_SOON, PLAN_LABELS } from "./billing.js";
@@ -7758,7 +7770,7 @@ import { suggestBrand, SuggestError } from "./brand-suggest.js";
 import { sendPush, vapidConfigured, endpointProblem, subscriptionKeysProblem, rideAlertPayload } from "./push.js";
 import { RIDE_ALERT_MP3_B64, RIDE_ALERT_OGG_B64 } from "./sounds/ride-alert-audio.js";
 import { PayPalError, paypalServerMode, paypalServerProblem, allowedAppModes, validateCredentialsInput, credentialsSummary, saveCredentials, removeCredentials, loadPayPalCredentials, testConnection, PAYPAL_WEBHOOK_EVENTS, buildPayPalInvoice, createAndSendInvoice, validRiderEmail, safePayerUrl, PAYPAL_STATUS_LABELS, PAYPAL_OPEN_STATUSES, payPalOutcome, eventInvoice, verifyWebhook, fetchPayPalInvoice } from "./paypal.js";
-import { SAAS_NOTICE_VERSION, SAAS_NOTICE_AUDIT_ACTION, PUBLIC_BILLING_PLAN, SIGNUP_TERMS_VERSION, TERMS_CONSENT_ERROR, SIGNUP_TTL_MS, SIGNUP_RATE_WINDOW_MS, SIGNUP_POST_MAX, SIGNUP_SLUG_MAX, signupPublicConfig, signupFieldProblems, signupWantsSms, suggestedSlug, checkoutParams, trialSubscriptionParams, isSignupCheckout, signupSessionProblem, verifyTurnstile, normSignupEmail, normalizeSignupPhone, bookingPreviewUrl } from "./signup.js";
+import { SAAS_NOTICE_VERSION, SAAS_NOTICE_AUDIT_ACTION, PUBLIC_BILLING_PLAN, SIGNUP_TERMS_VERSION, TERMS_CONSENT_ERROR, SIGNUP_TTL_MS, SIGNUP_RATE_WINDOW_MS, SIGNUP_POST_MAX, SIGNUP_SLUG_MAX, signupPublicConfig, signupFieldProblems, signupWantsSms, suggestedSlug, checkoutParams, paidSubscriptionParams, SIGNUP_CARD_DECLINED, isSignupCheckout, signupSessionProblem, verifyTurnstile, normSignupEmail, normalizeSignupPhone, bookingPreviewUrl } from "./signup.js";
 import { driverFields, passcodeProblem, isRosterEmail, rosterEmailFor } from "./drivers.js";
 import { validateAirportConfig, validateCapacities, publicAirportInfo, readAirportChoice, airportSummary, riderMeetingNote, parseStoredAirport, fleetClasses, bookableVehicles, vehiclesForPassengers, vehicleForPassengers, seatsFor, vehicleClassOf, presetConfig, DEFAULT_CAPACITIES } from "./airport-booking.js";
 import { validatePaymentMethods, parseStoredPaymentMethods, payOptions, payLines } from "./payment-methods.js";

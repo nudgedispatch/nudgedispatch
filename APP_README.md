@@ -152,7 +152,7 @@ Optional, off by default, any company can opt in from More (owner only). A typed
 
 ## Self-serve signup
 
-Public signup lives at `/signup` (app.nudgedispatch.com/signup). The only public plan is Solo. The plan setup fee is waived by omitting the setup line from Checkout (no typable promo codes). There is no trial; `trial_status` is set to `active` when the paid Checkout session is fulfilled. Texting stays on Small fleet and up; the Solo form has no texting checkbox.
+Public signup lives at `/signup` (app.nudgedispatch.com/signup). The only public plan is Solo. The plan setup fee is waived by omitting the setup line from Checkout (no typable promo codes). There is no trial for new signups (Jan 1, 2027; the 15-ride trial of Nov 17 to Dec 31, 2026 is retired): Checkout saves the card in setup mode, then the Worker starts the Solo subscription with no trial so Stripe charges the first $39 at once (`payment_behavior=error_if_incomplete`; a declined card creates no account). The company is stored with `trial_status = 'active'` and `trial_billing = 'paid'`. Companies already on a trial (`trial_billing = 'auto'`) keep it and its rules (see `app/trial.js`). Texting stays on Small fleet and up; the Solo form has no texting checkbox.
 
 The company code / booking slug is chosen during signup, reserved on the pending row, and is permanent after the account is created. Owners cannot change it in settings. The owner's phone number is required (US format, stored as E.164). If the optional business phone is left blank, it defaults to the owner phone.
 
