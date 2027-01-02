@@ -3146,6 +3146,7 @@ async function renderSettings(gen) {
     const x = b.data.billing;
     const t = tr && tr.data.ok ? tr.data.trial : null;
     const trialLine = t && t.free ? `<p class="sub plan-trial" data-trial="free">Free account · no charge.</p>`
+      : t && t.paidSignup ? `<p class="sub plan-trial" data-trial="paid">Solo · ${esc(t.priceText)}, charged monthly to your card.</p>`
       : t && t.auto && t.plan === "trial" && !t.canceledAt
       ? `<p class="sub plan-trial" data-trial="open">Free trial: ${esc(t.ridesUsed)} of ${esc(t.rideLimit)} free rides used. After your ${esc(t.rideLimit)}th completed ride, Solo is ${esc(t.priceText)}, charged automatically to your card. No setup fee.</p>`
       : t && t.auto && t.convertedAt ? `<p class="sub plan-trial" data-trial="converted">Solo · ${esc(t.priceText)}. Your free trial ended after ${esc(t.rideLimit)} rides.</p>`
@@ -3358,7 +3359,7 @@ function blobToDataUrl(file) {
 function adminTrialText(t) {
   if (!t) return "";
   if (t.free) return "Free account · no charge, no trial limits";
-  if (t.state === "active" || t.state === "converted") return t.auto && t.convertedAt ? "Paying customer · converted from the 15-ride trial" : "Paying customer · no trial limits";
+  if (t.state === "active" || t.state === "converted") return t.auto && t.convertedAt ? "Paying customer · converted from the 15-ride trial" : t.paidSignup ? "Paying customer · paid Solo from signup (no trial)" : "Paying customer · no trial limits";
   if (t.state === "ended") {
     const why = t.endedReason === "rides" ? t.ridesUsed + " rides completed" : t.endedReason === "days" ? "time limit passed" : t.endedReason === "canceled" ? "canceled by the owner" : "ended by you";
     return "Free trial ended (" + why + ") · " + t.ridesUsed + " of " + t.rideLimit + " rides used";
@@ -4629,6 +4630,7 @@ async function renderProfile(gen) {
   const s = settings.data.settings;
   const t = trial.data.ok ? trial.data.trial : null;
   const planLine = !t ? "" : t.free ? "Free account · no charge"
+    : t.paidSignup ? `Solo · ${esc(t.priceText)}`
     : t.auto && t.plan === "trial" && !t.canceledAt
     ? `Solo free trial · ${esc(t.ridesUsed)} of ${esc(t.rideLimit)} free rides used. Then ${esc(t.priceText)}, charged automatically to your card.`
     : t.auto && t.convertedAt ? `Solo · ${esc(t.priceText)}` : "";

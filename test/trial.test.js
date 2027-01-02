@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyTrialChange, PAYING_FROM_STRIPE, trialState, trialBanner, trialCancelColumns, cancelFeedback, canCancelTrial, stripeTrialEnd, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, CANCEL_REASON_KEYS } from "../app/trial.js";
+import { applyTrialChange, PAYING_FROM_STRIPE, trialState, trialBanner, trialCancelColumns, cancelFeedback, canCancelTrial, stripeTrialEnd, TRIAL_TIME_LIMIT_DAYS, TRIAL_CANCEL_MODE, CANCEL_REASON_KEYS, isSelfServePaid, isAutoTrial, canCancelPaid, trialJson, moveBackToTrial } from "../app/trial.js";
 
 const DAY = 86400000;
 const now = Date.UTC(2026, 10, 17);
@@ -111,4 +111,36 @@ test("move back to free trial: fresh 15 if never paid, current limit if paid bef
     assert.match(moveBackToTrial({ ...base, trial_status: "active", stripe_subscription_id: "sub_1", billing_status: billing }, 1, now).error, /Cancel it in Stripe first/);
   }
   assert.match(moveBackToTrial({ ...base, trial_billing: "auto", trial_status: "active", trial_converted_at: now, stripe_subscription_id: "sub_1", billing_status: "active" }, 16, now).error, /Stripe/);
+});
+
+test("paid-from-signup Solo (Jan 1, 2027): no trial state, no banner, paid cancel, never converts", () => {
+  const paid = { trial_status: "active", trial_billing: "paid", trial_started_at: now - DAY, trial_ride_limit: 0, trial_days: 0, stripe_subscription_id: "sub_p", billing_status: "active" };
+  for (const rides of [0, 15, 200]) {
+    const t = trialState(paid, rides, now);
+    assert.equal(t.state, "active");
+    assert.equal(t.plan, "active");
+    assert.equal(t.open, true);
+    assert.equal(t.paidSignup, true);
+    assert.equal(t.auto, false);
+    assert.equal(t.needsConversion, false);
+    assert.equal(trialBanner(t), null);
+  }
+  assert.equal(isSelfServePaid(paid), true);
+  assert.equal(isAutoTrial(paid), false);
+  assert.equal(canCancelTrial(paid), false);
+  assert.equal(canCancelPaid(paid), true);
+  assert.equal(canCancelPaid({ ...paid, billing_status: "canceled" }), false);
+  assert.equal(canCancelPaid({ ...paid, stripe_subscription_id: null }), false);
+  const json = trialJson(trialState(paid, 3, now), paid);
+  assert.equal(json.paidSignup, true);
+  assert.equal(json.cancelKind, "paid");
+  // A live paid subscription can't be moved back to a trial from the admin page.
+  assert.match(moveBackToTrial(paid, 3, now).error, /live Stripe subscription/);
+  // Existing self-serve trials are unchanged.
+  const t = trialState(auto, 5, now);
+  assert.equal(t.paidSignup, false);
+  assert.equal(t.state, "normal");
+  assert.equal(trialBanner(t).line, "Free trial: 5 of 15 free rides used");
+  assert.equal(canCancelPaid(auto), false);
+  assert.equal(canCancelTrial(auto), true);
 });

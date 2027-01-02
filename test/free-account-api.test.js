@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import test from "node:test";
 import { unstable_dev } from "wrangler";
 import { startTrialStripeMock } from "./fixtures/stripe-trial-mock.js";
+import { legacyTrialSql } from "./fixtures/legacy-trial.js";
 
 const ADMIN = "free-admin-token";
 const PLATFORM_EMAIL = "platform-free@example.test";
@@ -250,6 +251,8 @@ test("free account: an auto-converting trial never converts while free, and conv
   assert.equal(done.status, 201, JSON.stringify(done.data));
   const session = { cookie: done.cookie, csrf: done.data.csrf };
   const row = (await sql(persistTo, "SELECT id FROM companies WHERE name = 'Auto Sample Cars'", true))[0];
+  // New signups start paid; make this one a trial that already existed before that change.
+  await sql(persistTo, legacyTrialSql(`id = '${row.id}'`));
   await addCompletedRides(persistTo, row.id, 16);
   // Defense in depth: even if the flag is set directly in D1 on a company that still has a subscription, no conversion.
   await sql(persistTo, `UPDATE companies SET billing_exempt = 1, billing_exempt_at = ${Date.now()} WHERE id = '${row.id}'`);

@@ -10,9 +10,10 @@ import {
   firstInvoiceCents,
   signupPublicConfig,
   checkoutParams,
-  trialSubscriptionParams,
-  TRIAL_SMALL_PRINT,
-  TRIAL_PLAN_LINE,
+  paidSubscriptionParams,
+  PLAN_SMALL_PRINT,
+  PLAN_LINE,
+  SIGNUP_CARD_DECLINED,
   isSignupCheckout,
   signupSessionProblem,
   verifyTurnstile,
@@ -78,10 +79,15 @@ test("public signup is Solo, no trial SMS, and requires terms plus permanent-cod
   assert.equal(cfg.smsAllowed, false);
   assert.equal(cfg.setupWaived, true);
   assert.match(cfg.selfSetupLabel, /^Self setup \(you're doing it now\): no setup fee$/);
-  assert.equal(cfg.trial, true);
-  assert.equal(cfg.trialRides, 15);
-  assert.equal(cfg.trialSmallPrint, "Free for your first 15 rides. Then $39/month, charged automatically to this card. Cancel anytime in Account settings.");
-  assert.match(cfg.trialPlanLine, /15 rides free\. Card required, not charged until after your 15th ride\. Then \$39\/month\. No setup fee\. Cancel before then and you're never charged\./);
+  // Paid from day one (Jan 1, 2027): no trial fields, $39 due today, setup fee still waived.
+  assert.equal(cfg.trial, false);
+  assert.equal(cfg.trialRides, undefined);
+  assert.equal(cfg.trialHeadline, undefined);
+  assert.equal(cfg.dueToday, "$39");
+  assert.equal(cfg.planHeadline, "$39/month");
+  assert.equal(cfg.planSmallPrint, "Your card is charged $39 today for your first month of Solo, then $39 every month. No setup fee. Cancel anytime in Account settings.");
+  assert.match(cfg.planLine, /^\$39\/month, charged to your card when your account is created, then every month\. No setup fee\./);
+  for (const v of [cfg.planHeadline, cfg.planLine, cfg.planSmallPrint]) assert.doesNotMatch(v, /trial|free|15/i);
   assert.equal(cfg.assistedSetupText, "Prefer we set it up for you? $299 one-time assisted setup.");
   assert.equal(cfg.assistedSetupMailto, "mailto:nudgedispatch@gmail.com?subject=Nudge%20Dispatch%20Solo%20assisted%20setup");
   assert.ok(cfg.textingUpgradeNote);
@@ -109,7 +115,7 @@ test("checkout line items omit plan setup and never add SMS on Solo", () => {
     slug: "tgs",
     pmc: "pmc_cardonlytest1",
   });
-  // 15-ride trial: Checkout only saves the card (setup mode). Nothing is charged at signup.
+  // Checkout saves the card (setup mode); the Worker charges the first month right after, with no trial.
   assert.equal(params.mode, "setup");
   assert.equal(params.currency, "usd");
   assert.equal(params.customer, "cus_1");
@@ -117,15 +123,22 @@ test("checkout line items omit plan setup and never add SMS on Solo", () => {
   assert.equal(params.allow_promotion_codes, undefined);
   assert.equal(params.payment_method_configuration, "pmc_cardonlytest1");
   assert.equal(params.metadata.sms, "off");
-  assert.equal(params.metadata.trial, "rides-15");
-  assert.equal(params.custom_text.submit.message, TRIAL_SMALL_PRINT);
+  assert.equal(params.metadata.trial, undefined);
+  assert.equal(params.metadata.billing, "paid-from-signup");
+  assert.equal(params.custom_text.submit.message, PLAN_SMALL_PRINT);
   assert.equal(params.success_url, "https://app.nudgedispatch.com/signup/complete?session_id={CHECKOUT_SESSION_ID}");
-  const now = Date.UTC(2026, 10, 17);
-  const sub = trialSubscriptionParams({ customerId: "cus_1", priceId: "price_solo", paymentMethodId: "pm_1", signupId: "sig-1", slug: "tgs", nowMs: now });
+  const sub = paidSubscriptionParams({ customerId: "cus_1", priceId: "price_solo", paymentMethodId: "pm_1", signupId: "sig-1", slug: "tgs" });
   assert.deepEqual(sub.items, [{ price: "price_solo", quantity: 1 }]);
   assert.equal(sub.default_payment_method, "pm_1");
-  assert.ok(sub.trial_end > now / 1000 + 729 * 86400 && sub.trial_end <= now / 1000 + 730 * 86400, "trial_end at Stripe's 730-day horizon");
-  assert.ok(TRIAL_PLAN_LINE.includes("No setup fee"));
+  // No trial: Stripe invoices and charges the first month at once; a failed charge fails the call.
+  assert.equal(sub.trial_end, undefined);
+  assert.equal(sub.trial_settings, undefined);
+  assert.equal(sub.trial_period_days, undefined);
+  assert.equal(sub.payment_behavior, "error_if_incomplete");
+  assert.equal(sub.metadata.billing, "paid-from-signup");
+  assert.equal(sub.metadata.trial, undefined);
+  assert.ok(PLAN_LINE.includes("No setup fee"));
+  assert.match(SIGNUP_CARD_DECLINED, /account was not created/);
 });
 
 test("signup checkout session checks", () => {
@@ -164,19 +177,24 @@ test("signup plan card shows self setup as default and assisted setup as the ema
   assert.ok(src.indexOf('id="setup-self"') < src.indexOf('id="setup-assisted"'));
 });
 
-test("signup page states the 15-ride trial, the small print near the card step, and has no cancel button", async () => {
+test("signup page states the paid Solo plan (no trial), the small print near the card step, and has no cancel button", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../app/client-signup.txt", import.meta.url), "utf8");
-  assert.match(src, /id="trial-small-print"/);
-  assert.match(src, /cfg\.trialSmallPrint/);
-  assert.match(src, /cfg\.trialPlanLine/);
+  assert.match(src, /id="plan-small-print"/);
+  assert.match(src, /cfg\.planSmallPrint/);
+  assert.match(src, /cfg\.planLine/);
+  assert.match(src, /cfg\.dueToday/);
+  assert.doesNotMatch(src, /free trial|rides free|15 rides|isn't charged during/i);
+  assert.doesNotMatch(src, /cfg\.trial/);
   assert.match(src, /Continue to add card/);
   assert.doesNotMatch(src, /Continue to payment/);
   assert.doesNotMatch(src, /Cancel trial/i);
-  assert.match(src, /class="plan-name trial-headline"/);
+  assert.match(src, /class="plan-name plan-headline"/);
   const css = await readFile(new URL("../app/app.css", import.meta.url), "utf8");
-  assert.match(css, /\.signup-card \.trial-headline \{ white-space: nowrap;[^}]*clamp\(/);
+  assert.match(css, /\.signup-card \.plan-headline \{ white-space: nowrap;[^}]*clamp\(/);
+  const html = await readFile(new URL("../app/signup.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /trial|rides free/i);
   assert.doesNotMatch(src, /\bbeta\b/i);
   // Small print sits on the card step, before the terms checkbox.
-  assert.ok(src.indexOf('id="trial-small-print"') < src.indexOf('id="termsAccepted"'));
+  assert.ok(src.indexOf('id="plan-small-print"') < src.indexOf('id="termsAccepted"'));
 });

@@ -1,5 +1,7 @@
 // 15-ride free trial (Nov 17, 2026): counting, automatic conversion at the 15th completed ride (exactly once),
 // webhooks, cancel with exit survey, and platform feedback. Local only: Stripe is a mock on 127.0.0.1.
+// Since Jan 1, 2027 new signups pay from day one; these tests cover trials that already existed before that, so
+// signUp() turns the new company back into a legacy trial row (legacyTrialSql) and everything else is unchanged.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +11,7 @@ import test from "node:test";
 import { unstable_dev } from "wrangler";
 import { signForTest } from "../app/stripe_webhook.js";
 import { startTrialStripeMock } from "./fixtures/stripe-trial-mock.js";
+import { legacyTrialSql } from "./fixtures/legacy-trial.js";
 
 const WEBHOOK_SECRET = "whsec_trial_test";
 const ADMIN = "trial-admin-token";
@@ -55,8 +58,10 @@ async function postWebhook(worker, event) {
   return { status: response.status, data: JSON.parse(await response.text()) };
 }
 
+let bootedPersistTo = "";
 async function boot(t) {
   const persistTo = await mkdtemp(join(tmpdir(), "nudge-trial-"));
+  bootedPersistTo = persistTo;
   const mock = await startTrialStripeMock();
   await run(["wrangler", "d1", "migrations", "apply", "nudge-app-local", "--local", "--persist-to", persistTo]);
   const worker = await unstable_dev("app/index.js", {
@@ -80,6 +85,7 @@ async function signUp(worker, slug = "peach-state-cars", email = "ada@example.te
   assert.equal(started.status, 201, JSON.stringify(started.data));
   const done = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession1" } });
   assert.equal(done.status, 201, JSON.stringify(done.data));
+  await sql(bootedPersistTo, legacyTrialSql(`booking_slug = '${slug}'`));
   return { cookie: done.cookie, csrf: done.data.csrf };
 }
 
@@ -415,4 +421,47 @@ test("Skip and cancel stores a row with null reasons; Stripe-side cancel during 
   assert.equal(convertHits(mock).length, 0);
   const row = await companyRow(persistTo);
   assert.equal(row.trial_status, "ended");
+});
+
+test("existing trial is untouched by the paid-signup change: a new paid signup and a legacy trial side by side", { timeout: 240000 }, async (t) => {
+  const { worker, mock, persistTo } = await boot(t);
+  // Legacy trial (as stored before Jan 1, 2027).
+  const trialOwner = await signUp(worker, "peach-state-cars", "ada@example.test");
+  const trialRow = await companyRow(persistTo);
+  await addRides(persistTo, trialRow.id, 13, "completed");
+  let tr = await call(worker, "/api/trial", { session: trialOwner });
+  assert.equal(tr.data.trial.auto, true);
+  assert.equal(tr.data.trial.paidSignup, false);
+  assert.equal(tr.data.trial.plan, "trial");
+  assert.equal(tr.data.trial.ridesUsed, 13);
+  assert.equal(tr.data.trial.rideLimit, 15);
+  assert.equal(tr.data.banner.state, "warning");
+  assert.match(tr.data.banner.line, /13 of 15 free rides used/);
+  assert.equal(tr.data.trial.cancelKind, "trial");
+  // A new signup in the same app is paid from day one.
+  const started = await call(worker, "/api/signup", { method: "POST", body: {
+    companyName: "Brand New Cars", ownerName: "Bo Owner", email: "bo@example.test", password: "sample-owner-pass",
+    bookingSlug: "brand-new-cars", ownerPhone: "404-555-0101", termsAccepted: true, slugPermanentConfirmed: true, saasNoticeAccepted: true,
+  } });
+  assert.equal(started.status, 201, JSON.stringify(started.data));
+  const done = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession2" } });
+  assert.equal(done.status, 201, JSON.stringify(done.data));
+  const paidOwner = { cookie: done.cookie, csrf: done.data.csrf };
+  const paidRow = (await sql(persistTo, "SELECT * FROM companies WHERE booking_slug = 'brand-new-cars'", true))[0];
+  assert.equal(paidRow.trial_billing, "paid");
+  await addRides(persistTo, paidRow.id, 20, "completed");
+  const paid = await call(worker, "/api/trial", { session: paidOwner });
+  assert.equal(paid.data.banner, null, "no trial banner for a paid signup, whatever the ride count");
+  assert.equal(paid.data.trial.state, "active");
+  assert.equal(paid.data.trial.open, true);
+  // The paid signup never touches the trial conversion path.
+  assert.equal(mock.hits.filter((h) => h.method === "POST" && /trial_end/.test(h.body)).length, 0);
+  // Back on the legacy trial: rides 14 and 15 still convert it exactly as before.
+  await addRides(persistTo, trialRow.id, 2, "completed");
+  tr = await call(worker, "/api/trial", { session: trialOwner });
+  assert.equal(tr.data.trial.state, "converted");
+  assert.equal(convertHits(mock).length, 1);
+  const after = await companyRow(persistTo);
+  assert.equal(after.trial_billing, "auto");
+  assert.ok(after.trial_converted_at > 0);
 });

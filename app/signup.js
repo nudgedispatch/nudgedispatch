@@ -1,19 +1,20 @@
 // Self-serve signup helpers (pure + Turnstile + Checkout params).
-// Public plan is Solo only, as a 15-ride free trial (Jesse, Nov 17, 2026): Stripe Checkout in SETUP mode saves
-// a card without charging it; the Worker then starts a Solo subscription in a trial that ends at the 15th
-// completed ride. No setup fee on self-serve (no setup line, no typable promo codes).
+// Public plan is Solo only, paid from day one (Jesse, Jan 1, 2027; the 15-ride free trial of Nov 17, 2026 is retired).
+// Stripe Checkout in SETUP mode saves the card; the Worker then starts the Solo subscription with no trial, so
+// Stripe charges the first month ($39) right away. If that charge fails, no account is created.
+// No setup fee on self-serve (no setup line, no typable promo codes).
 // Texting stays gated to Small fleet and up — Solo signup has no texting checkbox.
 
 import { LOOKUP, SMS_PRICE_TEXT, SMS_PLANS, PLAN_LABELS, cardOnlyPaymentConfig, dollars, smsAllowed } from "./billing.js";
 import { normalizeSlug, slugBase, slugProblem } from "./slug.js";
 import { THEME_PRESETS, themeProblem } from "./theme.js";
-import { TRIAL_RIDE_LIMIT, stripeTrialEnd } from "./trial.js";
 
 export const PUBLIC_BILLING_PLAN = "solo";
 export const SIGNUP_TERMS_URL = "https://nudgedispatch.com/terms.html";
 export const SIGNUP_PRIVACY_URL = "https://nudgedispatch.com/privacy.html";
-// Bumped for the 15-ride trial Terms (Section 7 trial bullets, in-app cancellation). Match the published Terms when they go live.
-export const SIGNUP_TERMS_VERSION = "nudgedispatch.com/terms.html#2026-11-17-trial";
+// Bumped for the paid-from-signup Terms (Jan 2027: Section 7 Solo signup bullet; trial bullets kept for trials started before).
+// Match the published Terms when they go live.
+export const SIGNUP_TERMS_VERSION = "nudgedispatch.com/terms.html#2027-01-paid-signup";
 export const TERMS_CONSENT_ERROR = "Please agree to the Terms of Service and Privacy Policy.";
 
 // SaaS notice at signup (Jesse, Dec 9, 2026): Nudge is dispatch software; suggested rates are optional.
@@ -32,10 +33,10 @@ export const SIGNUP_POST_MAX = 8;
 export const SIGNUP_SLUG_MAX = 60;
 export const SIGNUP_BOOKING_HOST = "app.nudgedispatch.com";
 
-// Trial wording (Nov 17, 2026). The small print sits next to the card step on our page and on Stripe's card page.
-export const TRIAL_HEADLINE = TRIAL_RIDE_LIMIT + " rides free";
-export const TRIAL_PLAN_LINE = "15 rides free. Card required, not charged until after your 15th ride. Then $39/month. No setup fee. Cancel before then and you're never charged.";
-export const TRIAL_SMALL_PRINT = "Free for your first 15 rides. Then $39/month, charged automatically to this card. Cancel anytime in Account settings.";
+// Plan wording (Jan 1, 2027: paid from day one). The small print sits next to the card step on our page and on Stripe's card page.
+export const PLAN_HEADLINE = "$39/month";
+export const PLAN_LINE = "$39/month, charged to your card when your account is created, then every month. No setup fee. Cancel anytime in Account settings.";
+export const PLAN_SMALL_PRINT = "Your card is charged $39 today for your first month of Solo, then $39 every month. No setup fee. Cancel anytime in Account settings.";
 
 // Solo setup choice (Jesse, Nov 17, 2026): self setup on this page is the default and waives the setup fee.
 // Assisted setup (we set it up for you) carries the one-time setup fee and is arranged by email, so the
@@ -189,11 +190,11 @@ export function signupPublicConfig(env) {
     monthly: dollars(SOLO_MONTHLY_CENTS),
     setupWaived: true,
     setupWas: dollars(SOLO_SETUP_CENTS),
-    trial: true,
-    trialRides: TRIAL_RIDE_LIMIT,
-    trialHeadline: TRIAL_HEADLINE,
-    trialPlanLine: TRIAL_PLAN_LINE,
-    trialSmallPrint: TRIAL_SMALL_PRINT,
+    trial: false,
+    dueToday: dollars(firstInvoiceCents(false)),
+    planHeadline: PLAN_HEADLINE,
+    planLine: PLAN_LINE,
+    planSmallPrint: PLAN_SMALL_PRINT,
     selfSetupLabel: "Self setup (you're doing it now): no setup fee",
     assistedSetupText: "Prefer we set it up for you? " + dollars(SOLO_SETUP_CENTS) + " one-time assisted setup.",
     assistedSetupMailto: assistedSetupMailto(),
@@ -215,10 +216,10 @@ export function signupPublicConfig(env) {
   };
 }
 
-// Stripe Checkout in setup mode: the card is saved to the customer and NOT charged.
+// Stripe Checkout in setup mode: the card is saved to the customer; the Worker charges the first month right after.
 // customerId comes from a customer the Worker created first (setup mode does not create one).
 export function checkoutParams({ origin, customerId, signupId, slug, pmc, excludedTypes }) {
-  const meta = { app: "nudge-dispatch", purpose: "signup", signup_id: signupId, plan: PUBLIC_BILLING_PLAN, slug, sms: "off", trial: "rides-" + TRIAL_RIDE_LIMIT };
+  const meta = { app: "nudge-dispatch", purpose: "signup", signup_id: signupId, plan: PUBLIC_BILLING_PLAN, slug, sms: "off", billing: "paid-from-signup" };
   const params = {
     mode: "setup",
     currency: "usd",
@@ -228,7 +229,7 @@ export function checkoutParams({ origin, customerId, signupId, slug, pmc, exclud
     client_reference_id: signupId,
     metadata: meta,
     setup_intent_data: { metadata: meta },
-    custom_text: { submit: { message: TRIAL_SMALL_PRINT } },
+    custom_text: { submit: { message: PLAN_SMALL_PRINT } },
   };
   if (pmc && cardOnlyPaymentConfig({ STRIPE_CARD_PAYMENT_CONFIGURATION: pmc })) {
     params.payment_method_configuration = pmc;
@@ -238,20 +239,21 @@ export function checkoutParams({ origin, customerId, signupId, slug, pmc, exclud
   return { params };
 }
 
-// The trialing Solo subscription started after the card is saved. trial_end = Stripe's max horizon; the
-// Worker ends the trial (trial_end=now) at the 15th completed ride. No setup line, no SMS.
-export function trialSubscriptionParams({ customerId, priceId, paymentMethodId, signupId, slug, nowMs = Date.now() }) {
-  const meta = { app: "nudge-dispatch", purpose: "signup", signup_id: signupId, plan: PUBLIC_BILLING_PLAN, slug, sms: "off", trial: "rides-" + TRIAL_RIDE_LIMIT };
+// The paid Solo subscription started after the card is saved (Jan 1, 2027: no trial). Stripe invoices and charges
+// the first month at once. error_if_incomplete: a declined card (or one that needs the bank to confirm) makes the
+// create call fail, so no account is made and nothing is left half-paid. No setup line, no SMS.
+export function paidSubscriptionParams({ customerId, priceId, paymentMethodId, signupId, slug }) {
+  const meta = { app: "nudge-dispatch", purpose: "signup", signup_id: signupId, plan: PUBLIC_BILLING_PLAN, slug, sms: "off", billing: "paid-from-signup" };
   return {
     customer: customerId,
     items: [{ price: priceId, quantity: 1 }],
     default_payment_method: paymentMethodId,
-    trial_end: stripeTrialEnd(nowMs),
-    proration_behavior: "none",
-    trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
+    payment_behavior: "error_if_incomplete",
     metadata: meta,
   };
 }
+
+export const SIGNUP_CARD_DECLINED = "Nothing was charged and your account was not created. Please start again with another card. Questions? Email nudgedispatch@gmail.com.";
 
 export function isSignupCheckout(session) {
   if (!session || typeof session !== "object") return false;

@@ -69,7 +69,7 @@ const signupBody = {
   logoDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
 };
 
-test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup fee, no SMS, permanent slug, fulfillment", async (t) => {
+test("self-serve signup: card saved, paid Solo from day one (no trial), no setup fee, no SMS, permanent slug, fulfillment", async (t) => {
   const persistTo = await mkdtemp(join(tmpdir(), "nudge-signup-"));
   const mock = await startStripeMock();
   let worker;
@@ -93,7 +93,9 @@ test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup 
     assert.equal(cfg.data.smsAllowed, false);
     assert.equal(cfg.data.setupWaived, true);
     assert.match(cfg.data.selfSetupLabel, /no setup fee/);
-    assert.equal(cfg.data.trialRides, 15);
+    assert.equal(cfg.data.trial, false);
+    assert.equal(cfg.data.trialRides, undefined);
+    assert.equal(cfg.data.dueToday, "$39");
     assert.match(cfg.data.assistedSetupText, /\$299 one-time assisted setup/);
     assert.match(cfg.data.assistedSetupMailto, /^mailto:nudgedispatch@gmail\.com\?subject=/);
     assert.match(cfg.data.textingUpgradeNote, /Small fleet and up/);
@@ -133,7 +135,8 @@ test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup 
     assert.match(checkout.body, /mode=setup/);
     assert.match(checkout.body, /customer=cus_signup/);
     assert.match(checkout.body, /payment_method_configuration=pmc_cardonlytest1/);
-    assert.match(checkout.body, /custom_text\[submit\]\[message\]=Free for your first 15 rides\. Then \$39\/month, charged automatically to this card\. Cancel anytime in Account settings\./);
+    assert.match(checkout.body, /custom_text\[submit\]\[message\]=Your card is charged \$39 today for your first month of Solo, then \$39 every month\. No setup fee\. Cancel anytime in Account settings\./);
+    assert.doesNotMatch(checkout.body, /metadata\[trial\]/);
     assert.doesNotMatch(checkout.body, /allow_promotion_codes/);
     assert.doesNotMatch(checkout.body, /line_items/);
     assert.doesNotMatch(checkout.body, /nudge_setup_solo/);
@@ -159,20 +162,26 @@ test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup 
     assert.equal(done.data.role, "owner");
     assert.ok(done.cookie.includes("nudge_session="));
 
-    // Trialing subscription: Solo price only, trial_end at the horizon, the saved card as default. No invoice now.
+    // Paid Solo subscription from day one: Solo price only, no trial, the saved card as default. Stripe charges the
+    // first month ($39) on the create call; error_if_incomplete means a declined card fails it. No setup line.
     const subs = mock.hits.filter((h) => h.method === "POST" && h.path === "/v1/subscriptions");
     assert.equal(subs.length, 1);
     assert.match(subs[0].body, new RegExp("items\\[0\\]\\[price\\]=price_" + LOOKUP.solo.base));
-    assert.match(subs[0].body, /trial_end=\d+/);
+    assert.doesNotMatch(subs[0].body, /trial_end|trial_period_days|trial_settings|metadata\[trial\]/);
+    assert.match(subs[0].body, /payment_behavior=error_if_incomplete/);
+    assert.match(subs[0].body, /metadata\[billing\]=paid-from-signup/);
     assert.match(subs[0].body, /default_payment_method=pm_signup/);
     assert.doesNotMatch(subs[0].body, /nudge_setup_solo|nudge_sms_/);
-    assert.ok(!mock.hits.some((h) => h.path.startsWith("/v1/invoices") || h.path.startsWith("/v1/payment_intents")), "nothing charged at signup");
 
-    const company = (await sql(persistTo, "SELECT name, billing_plan, trial_status, trial_billing, trial_ride_limit, trial_days, setup_fee, booking_slug, sms_addon_enabled, stripe_subscription_id, pm_last4 FROM companies WHERE name = 'Peach State Cars'", true))[0];
+    const company = (await sql(persistTo, "SELECT name, billing_plan, trial_status, trial_billing, trial_ride_limit, trial_days, setup_fee, booking_slug, sms_addon_enabled, stripe_subscription_id, pm_last4, billing_status, billing_last_paid_at, billing_paid_through, trial_converted_at FROM companies WHERE name = 'Peach State Cars'", true))[0];
     assert.equal(company.billing_plan, "solo");
-    assert.equal(company.trial_status, "trial");
-    assert.equal(company.trial_billing, "auto");
-    assert.equal(company.trial_ride_limit, 15);
+    assert.equal(company.trial_status, "active");
+    assert.equal(company.trial_billing, "paid");
+    assert.equal(company.trial_ride_limit, 0);
+    assert.equal(company.trial_converted_at, null);
+    assert.equal(company.billing_status, "active");
+    assert.ok(company.billing_last_paid_at > 0, "first month recorded as paid");
+    assert.ok(company.billing_paid_through > Date.now() + 27 * 86400000, "paid through the end of the first month");
     assert.equal(company.trial_days, 0);
     assert.equal(company.pm_last4, "4242");
     assert.equal(company.setup_fee, "charge");
@@ -192,6 +201,19 @@ test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup 
     assert.equal(me.status, 200);
     assert.equal(me.data.email, "ada@example.test");
 
+    // No trial anywhere for the new owner: no ride count, no banner, plan is paid Solo, cancel is the paid cancel.
+    const tr = await call(worker, "/api/trial", { session });
+    assert.equal(tr.status, 200, JSON.stringify(tr.data));
+    assert.equal(tr.data.banner, null);
+    assert.equal(tr.data.trial.state, "active");
+    assert.equal(tr.data.trial.plan, "active");
+    assert.equal(tr.data.trial.open, true);
+    assert.equal(tr.data.trial.paidSignup, true);
+    assert.equal(tr.data.trial.auto, false);
+    assert.equal(tr.data.trial.canCancel, false);
+    assert.equal(tr.data.trial.canCancelAccount, true);
+    assert.equal(tr.data.trial.cancelKind, "paid");
+
     const again = await call(worker, "/api/signup", { method: "POST", body: signupBody });
     assert.equal(again.status, 409);
 
@@ -208,6 +230,46 @@ test("self-serve signup: card saved (not charged), 15-ride Solo trial, no setup 
 
     const count = (await sql(persistTo, "SELECT COUNT(*) AS n FROM companies", true))[0].n;
     assert.equal(count, 1);
+  } finally {
+    if (worker) await worker.stop();
+    await mock.close();
+    await rm(persistTo, { recursive: true, force: true });
+  }
+});
+
+test("self-serve signup: a declined first payment creates no account, and the owner can start again", { timeout: 180000 }, async () => {
+  const persistTo = await mkdtemp(join(tmpdir(), "nudge-signup-decline-"));
+  const mock = await startStripeMock();
+  let worker;
+  try {
+    await run(["wrangler", "d1", "migrations", "apply", "nudge-app-local", "--local", "--persist-to", persistTo]);
+    worker = await unstable_dev("app/index.js", {
+      config: "wrangler.toml", local: true, persist: true, persistTo, logLevel: "error",
+      vars: { SMS_MODE: "off", STRIPE_SECRET_KEY: "sk_test_example", STRIPE_API_BASE: mock.url, STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, STRIPE_CARD_PAYMENT_CONFIGURATION: "pmc_cardonlytest1" },
+      experimental: { disableExperimentalWarning: true, watch: false, forceLocal: true },
+    });
+    const started = await call(worker, "/api/signup", { method: "POST", body: signupBody });
+    assert.equal(started.status, 201, JSON.stringify(started.data));
+    mock.st.subCreate = "decline";
+    const declined = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession1" } });
+    assert.equal(declined.status, 409, JSON.stringify(declined.data));
+    assert.match(declined.data.error, /Your card was declined/);
+    assert.match(declined.data.error, /Nothing was charged and your account was not created/);
+    assert.ok(!declined.cookie.includes("nudge_session="));
+    assert.equal((await sql(persistTo, "SELECT COUNT(*) AS n FROM companies", true))[0].n, 0);
+    assert.equal((await sql(persistTo, "SELECT status FROM signups", true))[0].status, "abandoned");
+    // The company code is free again, so the same owner can start over with another card.
+    const slug = await call(worker, "/api/signup/slug?slug=peach-state-cars");
+    assert.equal(slug.data.available, true);
+    mock.st.subCreate = "active";
+    const again = await call(worker, "/api/signup", { method: "POST", body: signupBody });
+    assert.equal(again.status, 201, JSON.stringify(again.data));
+    const done = await call(worker, "/api/signup/complete", { method: "POST", body: { sessionId: "cs_test_signupsession2" } });
+    assert.equal(done.status, 201, JSON.stringify(done.data));
+    const company = (await sql(persistTo, "SELECT trial_status, trial_billing FROM companies", true));
+    assert.equal(company.length, 1);
+    assert.equal(company[0].trial_billing, "paid");
+    assert.equal(company[0].trial_status, "active");
   } finally {
     if (worker) await worker.stop();
     await mock.close();
